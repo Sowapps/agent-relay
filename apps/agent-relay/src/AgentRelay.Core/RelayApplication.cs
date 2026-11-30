@@ -5,9 +5,10 @@ public sealed record SessionRuntimeObservation(RuntimeStamp Host, RuntimeStamp? 
     DateTimeOffset ObservedAt, string Cause);
 
 public sealed record SessionDefinition(Guid Id, string Name, OperationScope Scope, RelayEndpoint Endpoint,
-    RelayWorkspace Workspace, bool AllowLocalWork);
+    RelayWorkspace Workspace, bool AllowLocalWork, RelayWorkspace[]? AdditionalWorkspaces = null);
 public sealed record SessionSnapshot(Guid Id, string Name, OperationScope Scope, string State, string? NativeConversationId = null,
-    string? Diagnostic = null, bool WorkActive = false, SessionRuntimeObservation? Runtime = null, SessionActivityObservation? Activity = null);
+    string? Diagnostic = null, bool WorkActive = false, SessionRuntimeObservation? Runtime = null, SessionActivityObservation? Activity = null,
+    SessionWorkspaceView? WorkspaceConfiguration = null);
 public sealed record SessionActivityObservation(Guid SessionId, string State, DateTimeOffset ObservedAt, Guid? RequestId = null);
 public sealed record ReadQuery(Guid ProjectId, Guid? EndpointId = null, Guid? SessionId = null, Guid? TaskId = null,
     string? Kind = null, string? State = null, string? Search = null, DateTimeOffset? Since = null, DateTimeOffset? Until = null,
@@ -23,6 +24,8 @@ public interface IRelaySessions
 {
     Task<ReadPage<SessionSnapshot>> AllAsync(ReadQuery query, CancellationToken token) => throw new RelayException("adapter_unavailable", "Project-wide session verification is unavailable; archival is refused.");
     Task<SessionSnapshot> OpenAsync(SessionDefinition definition, CancellationToken token);
+    Task<SessionSnapshot> SetWorkspacesAsync(Guid id, Guid actor, SessionWorkspaceChange change, RelayWorkspace[] workspaces, CancellationToken token) =>
+        throw new RelayException("session_workspaces_unsupported", "This session adapter does not support changing additional workspaces.", false);
     Task<SessionSnapshot> GetAsync(Guid id, CancellationToken token);
     Task<SessionSnapshot> InspectAsync(Guid id, CancellationToken token);
     Task<SessionSnapshot> InspectForArchiveAsync(Guid id, CancellationToken token) => InspectAsync(id, token);
@@ -91,7 +94,7 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
     /// <summary>Open an authorized conversation using the shared session identity.</summary>
     /// <seealso cref="ControlSessionAsync"/>
     public async Task<SessionSnapshot> OpenSessionAsync(CallerIdentity caller, Guid projectId, Guid endpointId, Guid workspaceId,
-        Guid sessionId, string name, CancellationToken token)
+        Guid sessionId, string name, CancellationToken token, Guid[]? additionalWorkspaces = null)
     {
         using var projectLease = Admission.Enter(projectId);
         using var lease = await Gate(sessionId, token);
@@ -109,7 +112,8 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
         if (sessionId == Guid.Empty)
             throw new RelayException("invalid_session", "A stable session identifier and readable name are required.");
         await work.DemandSessionResolvedAsync(sessionId, token, scope);
-        return await sessions.OpenAsync(new(sessionId, SessionNames.Normalize(name), scope, endpoint, workspace, localWork), token);
+        var additional = additionalWorkspaces is null ? null : policy.SessionWorkspaces(caller, scope, additionalWorkspaces);
+        return await sessions.OpenAsync(new(sessionId, SessionNames.Normalize(name), scope, endpoint, workspace, localWork, additional), token);
     }
 
     public async Task<SessionSnapshot> SessionAsync(CallerIdentity caller, Guid id, CancellationToken token)
@@ -138,7 +142,11 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
         using var lease = await Gate(id, token);
         var observed = await sessions.GetAsync(id, token);
         var managesTarget = action == "close" && approvalRequestId is not null && policy.CanManageRequests(caller, observed.Scope.ProjectId);
-        var session = managesTarget ? observed : await OwnedAsync(caller, id, RelayCapabilities.ManageSession, token);
+        var appliesWorkspaces = observed.WorkspaceConfiguration?.Pending == true && action is ("close" or "reopen") && approvalRequestId is null;
+        if (appliesWorkspaces) policy.DemandSessionWorkspaceManagement(caller, observed);
+        var session = managesTarget || appliesWorkspaces ? observed : await OwnedAsync(caller, id, RelayCapabilities.ManageSession, token);
+        if (appliesWorkspaces && work.IsSessionActive(id))
+            throw new RelayException("busy", "Wait for the active work before closing or reopening to apply the workspace configuration.", false);
         if (policy.Configuration().Projects.Single(project => project.Id == session.Scope.ProjectId).ArchiveRequested && action is not ("close" or "interrupt"))
             throw new RelayException("project_draining", "New session changes are suspended during archival; closing or interrupting existing work remains available.");
         if (action is not ("start" or "reopen" or "close" or "interrupt") && !action.StartsWith("rename:", StringComparison.Ordinal))
@@ -225,6 +233,8 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
         using var policySnapshot = policy.Pin();
         using var lease = await Gate(sessionId, token, wait: true);
         var session = await OwnedAsync(caller, sessionId, RelayCapabilities.SendMessage, token);
+        if (session.WorkspaceConfiguration?.Pending == true)
+            throw new RelayException("session_workspaces_pending", "Reopen the retained conversation to apply its workspace changes before sending new work.", false);
         var scope = policy.Message(caller, session.Scope.ProjectId, session.Scope.RecipientId, session.Scope.WorkspaceId);
         return await work.SubmitAsync(new(requestId, scope.RecipientId.ToString("D"), "message", text, SessionId: sessionId,
             Scope: scope, TaskId: taskId ?? requestId, AttemptId: requestId, SessionOwnerId: DelegatingOwner(session, caller),

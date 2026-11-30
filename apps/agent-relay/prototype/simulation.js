@@ -9,7 +9,22 @@ function simulate(message){
  if(['stop-session','copy'].includes(message.action)){report(message.action==='copy'?'Copie simulée.':'Suivi fictif arrêté.');return;}
  if(failNext){failNext=false;if(message.action==='project-state')emit({type:'project-state',project:message.project,error:'L’état du projet a changé depuis votre ouverture. Actualisez avant de choisir une nouvelle action.'});else emit({type:'action-result',success:false,text:'La donnée a changé depuis votre ouverture. Votre saisie est conservée ; consultez l’état actuel avant de réessayer.'});report('Conflit simulé.');return false;}
  if(message.action==='project-state'){const p=fixture.projects.find(p=>p.id===message.project);p.archiveRequested=message.state==='archived';if(message.state==='active')p.state='active';emit({type:'project-state',project:p.id,state:p.state,archiveRequested:p.archiveRequested});}
- else if(message.action==='session-control'){const s=fixture.sessions.find(s=>s.id===message.id);if(message.control.startsWith('rename:'))s.name=message.control.slice(7);else s.state=message.control==='close'?'closed':'ready';emit({type:'action-result',success:true,text:'Modification fictive confirmée.'});}
+ else if(message.action==='session-workspaces-save'){
+  const w=fixture.sessions.find(s=>s.id===message.id)?.workspaceConfiguration;
+  if(!w||w.revision!==message.expectedRevision)return false;
+  if(JSON.stringify(w.desired)!==JSON.stringify(message.workspaceIds)){
+   w.revision++;w.desired=message.workspaceIds;w.pending=true;
+  }
+ }
+ else if(message.action==='session-control'){
+  const s=fixture.sessions.find(s=>s.id===message.id);
+  if(message.control.startsWith('rename:'))s.name=message.control.slice(7);
+  else s.state=message.control==='close'?'closed':'ready';
+  if(message.control==='reopen'&&s.workspaceConfiguration){
+   const w=s.workspaceConfiguration;w.applied=[...w.desired];w.pending=false;
+  }
+  emit({type:'action-result',success:true,text:'Modification fictive confirmée.'});
+ }
  else if(message.action==='inspect-session'){const s=fixture.sessions.find(s=>s.id===message.id);if(s)s.runtimeObservedAt=new Date().toISOString();emit({type:'action-result',success:!!s,text:s?'État fictif de la session actualisé.':'Session fictive introuvable.'});}
  else if(message.action==='close-mcp'){fixture.mcpConnections=fixture.mcpConnections.filter(c=>c.instanceId!==message.id);emit({type:'notice',text:'Connexion fictive fermée.'});}
  else if(message.action==='startup-preference'){fixture.startup={enabled:message.enabled};emit({type:'startup-preference',data:fixture.startup});}
@@ -27,7 +42,7 @@ window.chrome||={};window.chrome.webview={addEventListener:(_,fn)=>listeners.pus
   let success=false;
   try{success=simulate(message)!==false;}
   catch{emit({type:'action-result',success:false,text:'L’action fictive n’a pas abouti.'});}
-  finally{emit({type:'action-complete',call:message.call,success});}
+  finally{emit({type:'action-complete',call:message.call,success,error:success?null:'La modification a échoué. Vérifiez l’état actuel avant de réessayer.'});}
  },850);
 }};
 document.querySelector('#sim-update').onclick=update;

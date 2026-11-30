@@ -9,7 +9,11 @@ public sealed record WslProfile(string Id, string Name, string Distribution, str
 {
     [System.Text.Json.Serialization.JsonIgnore]
     internal McpLaunch? ParticipantMcp { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal NativeWorkspaceLaunch? AdditionalWorkspaces { get; init; }
 }
+internal sealed record NativeWorkspaceRoot(string Path, string Identity);
+internal sealed record NativeWorkspaceLaunch(long Revision, NativeWorkspaceRoot[] Roots);
 public sealed record TransferLimits(long MaximumBytes = 256L * 1024 * 1024, int WaitSeconds = 180);
 public sealed record WindowsCommandProfile(string Id, CommandRule[] Commands);
 public sealed record RelaySettings(int Version, WslProfile[] Profiles, int MaximumConcurrency = 4, TransferLimits? Transfers = null,

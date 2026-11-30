@@ -6,7 +6,8 @@ public sealed record ProjectAction(string Name, Guid? ProjectId = null, Guid? En
     Guid? SessionId = null, Guid? RequestId = null, string? Text = null, string? DisplayName = null, string? CommandId = null,
     string? Control = null, ReadQuery? Query = null, ArtifactTransfer? Transfer = null, Guid? TaskId = null, Guid? ActorId = null,
     string? State = null, string? ExpectedState = null, string? ApprovalRevision = null, ProjectAccessChange? Access = null,
-    ProjectReactions? Reactions = null, Guid? AfterRequestId = null, RequestChange? RequestChange = null);
+    ProjectReactions? Reactions = null, Guid? AfterRequestId = null, RequestChange? RequestChange = null,
+    Guid[]? AdditionalWorkspaces = null, SessionWorkspaceChange? WorkspaceChange = null);
 public sealed record ProjectReply(ProjectConfiguration? Configuration = null, SessionSnapshot? Session = null, WorkRecord? Operation = null,
     ReadPage<SessionSnapshot>? Sessions = null, ReadPage<WorkRecord>? Operations = null, ReadPage<InboxMessage>? Messages = null, HostReport? Host = null, ReadPage<WorkEvent>? Events = null, TransferPartial? Partial = null, RelayProject? Project = null,
     CancellationProgress? Cancellation = null, SessionTerminal? Terminal = null, TerminalSignalReceipt? TerminalSignal = null,
@@ -235,7 +236,7 @@ public sealed class ProjectCoordinator : IAsyncDisposable
                     "observe_operations" => new(Operations: await journal.OperationsAsync(query, token)),
                     "observe_messages" => new(Messages: await journal.ObserveMessagesAsync(query, token)),
                     "observe_events" => new(Events: await journal.EventsAsync(query, token)),
-                    "observe_sessions" => new(Sessions: Convert(await journal.ObserveSessionsAsync(query, token))),
+                    "observe_sessions" => new(Sessions: await adapter.AllAsync(query, token)),
                     _ => throw new RelayException("invalid_operation", "Unknown observation.")
                 };
             }
@@ -266,7 +267,9 @@ public sealed class ProjectCoordinator : IAsyncDisposable
                 Required(action.EndpointId, "endpointId"), action.ExpectedState ?? "",
                 action.Access ?? throw new RelayException("invalid_request", "Project access fields are required.", false), token)),
             "inspect_host" => new(Host: await Application.InspectHostAsync(caller, Required(action.ProjectId, "projectId"), Required(action.EndpointId, "endpointId"), token)),
-            "open_session" => new(Session: await Application.OpenSessionAsync(caller, Required(action.ProjectId, "projectId"), Required(action.EndpointId, "endpointId"), Required(action.WorkspaceId, "workspaceId"), Required(action.SessionId, "sessionId"), action.DisplayName ?? "", token)),
+            "open_session" => new(Session: await Application.OpenSessionAsync(caller, Required(action.ProjectId, "projectId"), Required(action.EndpointId, "endpointId"), Required(action.WorkspaceId, "workspaceId"), Required(action.SessionId, "sessionId"), action.DisplayName ?? "", token, action.AdditionalWorkspaces)),
+            "set_session_workspaces" => new(Session: await Application.SetSessionWorkspacesAsync(caller, Required(action.SessionId, "sessionId"),
+                action.WorkspaceChange ?? throw new RelayException("invalid_request", "A workspace change is required.", false), token)),
             "get_session" => new(Session: await Application.SessionAsync(caller, Required(action.SessionId, "sessionId"), token)),
             "list_sessions" => new(Sessions: await Application.SessionsAsync(caller, action.Query ?? new(Required(action.ProjectId, "projectId")), token)),
             "control_session" => new(Session: await Application.ControlSessionAsync(caller, Required(action.SessionId, "sessionId"), action.Control ?? "", token, action.RequestId)),
@@ -321,9 +324,6 @@ public sealed class ProjectCoordinator : IAsyncDisposable
                 select new ReactionTarget(actor.Id, actor.Name, target.Id, destination, target.BindingId, target.Name,
                     workspace.Id, workspace.Name, command.Id, command.Name)).ToArray();
     }
-
-    private ReadPage<SessionSnapshot> Convert(ReadPage<RelaySession> page) => new(page.Items.Where(item => item.Definition is not null)
-        .Select(item => new SessionSnapshot(item.Id, item.Name, item.Definition!.Scope, item.State, Diagnostic: item.Diagnostic, WorkActive: Work.IsSessionActive(item.Id))).ToArray(), page.NextCursor, page.HasMore);
 
     public async ValueTask DisposeAsync()
     {

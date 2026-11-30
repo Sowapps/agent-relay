@@ -112,12 +112,36 @@ def demand_pinned_conversation(folder, client, binding):
         raise NativeFailure('context_lost', 'The original native conversation history is unavailable.', False)
 
 
-def start(root, client, allow_work=False, resume=False, require_pinned=False, participant_mcp=None):
+def _workspace_launch(root, configuration, client, allow_work):
+    if configuration is None:
+        return None, []
+    revision = configuration['revision']
+    roots = configuration['roots']
+    if client != 'codex' or (roots and not allow_work) or type(revision) is not int or revision < 0:
+        raise NativeFailure('session_workspaces_unsupported', 'This client cannot apply the additional workspace configuration.', False)
+    paths = []
+    protected = [Path(load_layout().protected_root), root]
+    for item in roots:
+        try:
+            path = Path(item['path']).resolve(strict=True)
+            info = path.stat()
+            if not path.is_dir() or f'{info.st_dev}:{info.st_ino}' != item['identity']:
+                raise ValueError('Directory identity changed')
+        except (OSError, ValueError):
+            raise NativeFailure('workspace_identity_changed', 'An additional directory could not be verified before launch.', False)
+        if any(path.is_relative_to(private) or private.is_relative_to(path) for private in protected):
+            raise NativeFailure('session_workspace_protected', 'An additional write root overlaps private Agent Relay storage.', False)
+        paths.append(str(path))
+    return revision, paths
+
+
+def start(root, client, allow_work=False, resume=False, require_pinned=False, participant_mcp=None, additional_workspaces=None):
     """Start without a model; @see control for the complementary owned-runtime lifecycle."""
     folder = root / client
     assigned = workspace(root, client)
     binding = context(root, client)
     pinned = folder / 'native-conversation.json'
+    workspace_revision, writable_roots = _workspace_launch(root, additional_workspaces, client, allow_work)
     codex_logs = tuple(conversation_logs(folder)) if client == 'codex' and resume else ()
     if require_pinned:
         if not resume:
@@ -129,6 +153,8 @@ def start(root, client, allow_work=False, resume=False, require_pinned=False, pa
             tmux(root, 'kill-session', '-t', client)
         else:
             launched = json.loads((folder / 'launch-state.json').read_text()) if (folder / 'launch-state.json').exists() else {'allowLocalWork': False}
+            if launched.get('workspaceRevision') != workspace_revision or launched.get('workspaceRoots', []) != writable_roots:
+                raise NativeFailure('session_workspaces_pending', 'Close the terminal at rest, then reopen the same conversation to apply the workspace configuration.', False)
             if launched['allowLocalWork'] != allow_work or launched.get('participantMcp') != participant_mcp:
                 raise NativeFailure('session_configuration_changed', 'Reopen the dedicated conversation to apply its updated participant configuration.', False)
             return {'available': True, 'alreadyRunning': True}
@@ -150,6 +176,8 @@ def start(root, client, allow_work=False, resume=False, require_pinned=False, pa
             original = config.read_text().replace(str(root / 'instructions.md'), str(instructions))
             config.write_text(original)
         argv = [executable(root,client), '-c', 'check_for_update_on_startup=false', '--no-alt-screen', '-C', str(assigned)]
+        if workspace_revision is not None:
+            argv.extend(['-c', 'sandbox_workspace_write.writable_roots=' + json.dumps(writable_roots, ensure_ascii=False)])
         if project_entry:
             argv.extend(['-c', 'mcp_servers.relay_project.command=' + json.dumps(project_entry['command']),
                          '-c', 'mcp_servers.relay_project.args=' + json.dumps(project_entry['args'])])
@@ -175,7 +203,7 @@ def start(root, client, allow_work=False, resume=False, require_pinned=False, pa
             argv += ['--resume',expected] if resume and pinned.exists() else ['--session-id',expected]
         elif resume and any((folder / 'config/projects').rglob('*.jsonl')):argv += ['--continue']
     commit(folder / 'launch-state.json', {'allowLocalWork': allow_work, 'client': client, 'requireNativeMarker': True,
-                                         'participantMcp': participant_mcp})
+                                         'participantMcp': participant_mcp, 'workspaceRevision': workspace_revision, 'workspaceRoots': writable_roots})
     wrapper = folder / 'launch.py'
     wrapper.write_text('import os,sys\nfrom pathlib import Path\nsys.path.insert(0,'+repr(str(root/'install'))+')\nfrom native_clients import client_environment\nos.environ.update(' + repr(environment) + ')\nos.environ.update(client_environment(Path('+repr(str(root))+'),'+repr(client)+'))\nos.execv(' + repr(argv[0]) + ',' + repr(argv) + ')\n')
     tmux(root, 'new-session', '-d', '-s', client, '-c', str(assigned), '-x', '170', '-y', '45', 'python3', str(wrapper))
@@ -285,7 +313,8 @@ def status(root, client, *, inspect_auth=True):
     auth=authentication(root,client) if binding and inspect_auth else {'authenticated':None}
     initialized = folder / 'data/mcp-initialized.json'
     launch_file = folder / 'launch-state.json'
-    require_marker = json.loads(launch_file.read_text()).get('requireNativeMarker', False) if launch_file.is_file() else False
+    launch = json.loads(launch_file.read_text()) if launch_file.is_file() else {}
+    require_marker = launch.get('requireNativeMarker', False)
     marker = json.loads(initialized.read_text()) if initialized.is_file() else {}
     marker_matches = process is not None and process['generation'] in marker.get('nativeAncestors', [])
     conversation = json.loads(pinned.read_text())['id'] if pinned.exists() else None
@@ -296,7 +325,9 @@ def status(root, client, *, inspect_auth=True):
     return {'available': available, 'mcpInitialized': bool(marker.get('initialized')) and (marker_matches or not require_marker), 'pane': pane[-2800:],
             'authenticated':auth['authenticated'],'authenticationChecked':bool(binding),
             'awaitingApproval': approval, 'activity': activity, 'nativeConversationId': conversation,
-            'distributionRuntime': process_stamp(1), 'nativeRuntime': process, 'paneId': pane_id}
+            'distributionRuntime': process_stamp(1), 'nativeRuntime': process, 'paneId': pane_id,
+            'supportsWorkspaceConfiguration': client == 'codex',
+            'workspaceRevision': launch.get('workspaceRevision') if marker_matches else None}
 
 
 def inspect_turn(root, client, request_id, release_only=False):
@@ -357,6 +388,9 @@ def submit(root, client, request):
         raise NativeFailure('agent_authentication_required', 'Native client login must be renewed by the operator.', False)
     if not current['available'] or not current['mcpInitialized']:
         raise NativeFailure('session_not_ready', 'Native session or MCP is not ready.', False)
+    expected_revision, expected_roots = _workspace_launch(root, request.get('expectedWorkspaces'), client, launched['allowLocalWork'])
+    if current.get('workspaceRevision') != expected_revision or launched.get('workspaceRoots', []) != expected_roots:
+        raise NativeFailure('session_workspaces_pending', 'The running session does not match the expected write roots. No prompt was sent.', False)
     expected = request.get('expectedNativeGeneration')
     if expected and (current['nativeRuntime'] or {}).get('generation') != expected:
         raise NativeFailure('session_generation_changed', 'Native process changed before dispatch.', False)

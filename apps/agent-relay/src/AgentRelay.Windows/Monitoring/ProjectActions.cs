@@ -40,7 +40,7 @@ internal sealed partial class ProjectWindow
         var project = Guid.TryParse(Value(message, "project"), out var selected) ? selected : Guid.Empty;
         return action switch
         {
-            "session-control" or "inspect-session" => ("session", id),
+            "session-control" or "inspect-session" or "session-workspaces-save" => ("session", id),
             "interrupt-operation" => ("session", Operations.FirstOrDefault(item => item.Request.Id == id)?.Request.SessionId ?? id),
             "project-reactions-read" or "project-reactions-save" => ("reactions", project),
             "project-state" or "load-more" => (action, project),
@@ -185,6 +185,20 @@ internal sealed partial class ProjectWindow
                     var transfer = Operations.FirstOrDefault(item=>item.Request.Id==id && item.Request.Kind=="transfer") ?? throw new RelayException("not_found","Transfer unavailable");
                     var partial = (await client.RequestAsync(new("project",ProjectAction:new("inspect_transfer",RequestId:id,ActorId:transfer.Request.Scope!.SenderId)),lifetime.Token)).Project!.Partial!;
                     Presentation.Send(new { type="operation-diagnostic", id=id.ToString("D"), text=partial.Exists ? $"Fichier partiel conservé : {partial.Bytes:N0} octets · {partial.RelativePath}. Nettoyage disponible dans la console technique." : "Aucun fichier partiel conservé." }); break;
+                case "session-workspaces-save":
+                    var editedSession = Sessions.FirstOrDefault(item => item.Id == id);
+                    if (editedSession?.WorkspaceConfiguration is null || !Supports(editedSession, RelayCapabilities.ManageSession))
+                        throw new RelayException("capability_denied", "Session workspace management is unavailable.", false);
+                    if (!Guid.TryParse(Value(message, "changeId"), out var changeId) ||
+                        !message.TryGetProperty("expectedRevision", out var revision) || !revision.TryGetInt64(out var expected) ||
+                        !message.TryGetProperty("workspaceIds", out var folders) || folders.ValueKind != JsonValueKind.Array)
+                        throw new RelayException("invalid_request", "Invalid workspace change.", false);
+                    var workspaceIds = folders.EnumerateArray().Select(element => element.GetGuid()).ToArray();
+                    await client.RequestAsync(new("project", ProjectAction: new("set_session_workspaces", SessionId: id,
+                        ActorId: editedSession.Scope.SenderId, WorkspaceChange: new(changeId, expected, workspaceIds))), lifetime.Token);
+                    await Reload(true);
+                    Notice("Dossiers enregistrés. Consultez l’état d’application dans la session.");
+                    break;
                 case "session-control":
                 case "inspect-session":
                     var session = Sessions.FirstOrDefault(item => item.Id == id) ?? throw new RelayException("not_found","Session unavailable");

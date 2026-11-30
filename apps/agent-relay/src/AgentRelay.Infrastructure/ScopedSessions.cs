@@ -11,23 +11,37 @@ public sealed class ScopedSessions(SessionService sessions, AgentControl agents,
         context.ValidateDefinition(definition);
         var record = await sessions.CreateAsync(definition.Id, definition.Name, definition.Endpoint.BindingId, token, definition);
         new ProjectPolicy(projects).Demand(new(definition.Scope.SenderId, [definition.Scope.ProjectId]), definition.Scope.ProjectId, RelayCapabilities.ManageSession);
-        if (record.Definition is null || record.Definition.Scope != definition.Scope ||
-            !ScopedSessionContext.SameWorkspace(record.Definition.Workspace, definition.Workspace))
-            throw new RelayException("id_conflict", "The session belongs to a different project, participant or workspace.");
         if (record.State == "created") await sessions.StartAsync(record.Id, token);
         return await InspectAsync(record.Id, token);
     }
-    public async Task<SessionSnapshot> GetAsync(Guid id, CancellationToken token) => Snapshot(await context.RecordAsync(id, token));
+    public async Task<SessionSnapshot> GetAsync(Guid id, CancellationToken token) => await SnapshotAsync(await context.RecordAsync(id, token), token);
+
+    public async Task<SessionSnapshot> SetWorkspacesAsync(Guid id, Guid actor, SessionWorkspaceChange change, RelayWorkspace[] workspaces,
+        CancellationToken token)
+    {
+        var record = await context.RecordAsync(id, token);
+        var definition = record.Definition!;
+        if (!SupportsWorkspaces(record))
+            throw new RelayException("session_workspaces_unsupported", "This session cannot apply additional write roots.", false);
+        if (workspaces.Length != 0)
+        {
+            context.ValidateDefinition(definition);
+            await sessions.VerifyWorkspaceTargetsAsync(definition, record.Template, workspaces, token);
+        }
+        await sessions.Workspaces.SetAsync(definition, actor, change, workspaces, token);
+        return await SnapshotAsync(record, token);
+    }
     public async Task<SessionSnapshot> InspectAsync(Guid id, CancellationToken token)
     {
         var record = await context.RecordAsync(id, token);
         context.ValidateDefinition(record.Definition!);
         if (record.State is "closed" or "preparing" or "setup_failed")
-            return Snapshot(record) with { Activity = new(id, "unknown", DateTimeOffset.UtcNow) };
+            return (await SnapshotAsync(record, token)) with { Activity = new(id, "unknown", DateTimeOffset.UtcNow) };
         var agent = await agents.StatusAsync(await sessions.ResolveAsync(id, record.ProfileId, token, allowClosed: true), token);
         var observation = await sessions.ObserveAsync(id, agent, token);
         var activity = active(id) && agent.Activity == "waiting_for_input" ? "unknown" : agent.Activity;
-        return Snapshot(record) with { State = agent.State, Diagnostic = agent.Message, NativeConversationId = agent.NativeConversationId,
+        await sessions.ConfirmWorkspaceLaunchAsync(record.Definition!, agent, token);
+        return (await SnapshotAsync(record, token)) with { State = agent.State, Diagnostic = agent.Message, NativeConversationId = agent.NativeConversationId,
             Runtime = observation, Activity = new(id, activity, observation.ObservedAt) };
     }
 
@@ -35,9 +49,9 @@ public sealed class ScopedSessions(SessionService sessions, AgentControl agents,
     {
         var record = await context.RecordAsync(id, token);
         context.ValidateDefinition(record.Definition!);
-        if (record.State is "closed" or "preparing" or "setup_failed") return Snapshot(record);
+        if (record.State is "closed" or "preparing" or "setup_failed") return await SnapshotAsync(record, token);
         if (await sessions.VerifyDormantRetainedRootForArchiveAsync(record, token))
-            return Snapshot(record) with { State = "not_started" };
+            return (await SnapshotAsync(record, token)) with { State = "not_started" };
         if (detachedArchiveCheck)
             throw new RelayException("archive_unverified", "The detached archive check only verifies a dormant retained root after a template relocation.", false);
         return await InspectAsync(id, token);
@@ -46,12 +60,12 @@ public sealed class ScopedSessions(SessionService sessions, AgentControl agents,
     public async Task<ReadPage<SessionSnapshot>> ListAsync(ReadQuery query, Guid ownerId, CancellationToken token)
     {
         var page = await journal.SessionsAsync(query, ownerId, token, context.Mandates(query.ProjectId, ownerId, RelayCapabilities.ReadHistory));
-        return new(page.Items.Select(Snapshot).ToArray(), page.NextCursor, page.HasMore);
+        return await SnapshotsAsync(page, token);
     }
     public async Task<ReadPage<SessionSnapshot>> AllAsync(ReadQuery query, CancellationToken token)
     {
         var page = await journal.ObserveSessionsAsync(query, token);
-        return new(page.Items.Select(Snapshot).ToArray(), page.NextCursor, page.HasMore);
+        return await SnapshotsAsync(page, token);
     }
 
     public async Task<SessionSnapshot> ControlAsync(Guid id, string action, CancellationToken token)
@@ -65,7 +79,18 @@ public sealed class ScopedSessions(SessionService sessions, AgentControl agents,
         return await InspectAsync(id, token);
     }
 
-    private SessionSnapshot Snapshot(RelaySession record) => new(record.Id, record.Name, record.Definition!.Scope, record.State, Diagnostic: record.Diagnostic, WorkActive: active(record.Id));
+    private static bool SupportsWorkspaces(RelaySession record) => record.Template.Client == "codex" && record.Definition!.AllowLocalWork;
+
+    private async Task<SessionSnapshot> SnapshotAsync(RelaySession record, CancellationToken token) =>
+        new(record.Id, record.Name, record.Definition!.Scope, record.State, Diagnostic: record.Diagnostic, WorkActive: active(record.Id),
+            WorkspaceConfiguration: SupportsWorkspaces(record) ? (await sessions.Workspaces.ReadAsync(record.Definition!, token)).View : null);
+
+    private async Task<ReadPage<SessionSnapshot>> SnapshotsAsync(ReadPage<RelaySession> page, CancellationToken token)
+    {
+        var result = new List<SessionSnapshot>();
+        foreach (var record in page.Items.Where(item => item.Definition is not null)) result.Add(await SnapshotAsync(record, token));
+        return new(result, page.NextCursor, page.HasMore, page.Warnings);
+    }
     public async Task<SessionTerminal> ReadTerminalAsync(Guid id, CancellationToken token)
     {
         var record = await context.RecordAsync(id, token);

@@ -32,6 +32,18 @@ A session's real workspace is separate from its private runtime/configuration/hi
 Separate sessions share the relay's execution capacity (`maximumConcurrency`, default 4, range 1–64). Once a message is handed to the native session, waiting for and importing its reply use separate processing. A `busy` submission is refused and can be retried with its original request ID. Shared workspace writes are serialized by the relay unless explicitly allowed. Avoid concurrent manual terminal input during relay work; tmux access remains available for human takeover and native approvals.
 Check process, native authentication, message MCP and approval state separately. Authentication required means the native account needs login; a broken credential reference is a different failure. After changing Claude account credentials, reopen the idle relay session to refresh its launch environment. Do not retry a task automatically after an uncertain failure.
 
+## Additional workspaces
+
+This capability adds write roots to a local-work Codex WSL session. The actor and receiving participant need write access and local-work grants for those project folders. The WSL adapter verifies the actual distribution, account and directory identity. The primary workspace stays assigned. Removing a write root can leave reading or an independent write route available, for example through another assigned root containing the directory.
+
+1. To assign roots at creation, pass the additional workspace UUIDs as `additional_workspace_ids` to revision 2 of `open_session`. Revision 1 remains available for existing callers.
+2. To update someone else's session, act as the project's designated manager (`project.manage`) and read its `workspaceConfiguration.revision` with `get_session`. The session owner or a participant with a session management mandate can also update the session. Call `set_session_workspaces` with the session UUID, a unique `change_id`, that `expected_revision` and the complete `workspace_ids` list. Send `[]` to remove all additional roots.
+3. While `pending` is true, `desired` is the recorded selection and `applied` is the last confirmed list. Let work finish, then close the running session and reopen it by the same UUID. If already closed, reopen it when wanted. Watch `get_session` until `pending` is false. The configuration is confirmed only after the relaunched process and its MCP are ready. Until then, Agent Relay returns `session_workspaces_pending` for new messages in that session. Agent Relay does not replay prior requests.
+
+The desktop session details show both lists and the pending state. Use **Modifier les dossiers** to save the selection, then reopen the session after its current work concludes. 
+
+An edit from another project is refused. On `session_workspaces_conflict`, read the new revision and compare lists before sending a new change. Repeating the same change ID with the original revision and list is idempotent. Reusing it with different content returns `id_conflict`. Errors identifying a moved directory or an unavailable WSL environment leave the change pending. Correct the assignment or make the environment available and reopen. The process can continue to be inspected and closed. Review configured sessions before downgrading to a release without this feature.
+
 ## Follow work and messages
 
 get_result reads the durable operation. Pending acknowledgment does not prove delivery or completion. State can be pending, running, awaiting_approval, completed, failed or unknown. cancel_operation records a targeted cancellation request; it does not roll back changes. A matching late receipt can confirm an unknown result without execution replay.

@@ -14,6 +14,8 @@ internal sealed class SessionAdapterRouter(IRelaySessions retained, IReadOnlyDic
 
     public Task<SessionSnapshot> OpenAsync(SessionDefinition definition, CancellationToken token) =>
         Select(definition.Endpoint.AdapterId).OpenAsync(definition, token);
+    public async Task<SessionSnapshot> SetWorkspacesAsync(Guid id, Guid actor, SessionWorkspaceChange change, RelayWorkspace[] workspaces,
+        CancellationToken token) => await (await SelectAsync(id, token)).SetWorkspacesAsync(id, actor, change, workspaces, token);
 
     public Task<SessionSnapshot> GetAsync(Guid id, CancellationToken token) => retained.GetAsync(id, token);
     public Task<ReadPage<SessionSnapshot>> AllAsync(ReadQuery query, CancellationToken token) => retained.AllAsync(query, token);

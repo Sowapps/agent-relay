@@ -13,6 +13,7 @@
   'operation-events':['events','Chargement…'], 'inspect-partial':['partial','Inspection…'],
   'load-session':['conversation','Chargement…'], 'load-more':['list','Chargement…'], refresh:['refresh','Actualisation…'],
   'session-control':['session','Modification…'], 'inspect-session':['session','Inspection…'],
+  'session-workspaces-save':['session','Enregistrement…'],
   'interrupt-operation':['session','Interruption demandée…'], 'close-mcp':['mcp','Fermeture demandée…'],
   'startup-preference':['startup','Modification…'], 'cleanup-analyze':['cleanup','Analyse…'], 'cleanup-execute':['cleanup','Nettoyage…'],
   'project-state':['project-state','Enregistrement…'], 'project-reactions-read':['reactions','Chargement…'],
@@ -26,7 +27,7 @@
  }
  function controlKey(element){
   const {action,id,project}=element.dataset;
-  const aliases={'session-state':'session-control','rename-session':'session-control','confirm-rename':'session-control',
+  const aliases={'session-state':'session-control','rename-session':'session-control','confirm-rename':'session-control','session-workspaces-edit':'session-workspaces-save',
    interrupt:'interrupt-operation','confirm-close-mcp':'close-mcp','startup-toggle':'startup-preference','startup-retry':'startup-preference',
    'confirm-project-state':'project-state','project-state-refresh':'refresh','project-reactions-open':'project-reactions-read',
    'project-reactions-reload':'project-reactions-read','cleanup-confirm':'cleanup-execute','thread-refresh':'load-session',
@@ -241,6 +242,18 @@
   else if(action==='session-state'){const session=data.sessions.find(s=>s.id===id);if(session)host('session-control',{id,control:session.state==='closed'?'reopen':'close'});}
   else if(action==='interrupt')host('interrupt-operation',{id});
   else if(action==='inspect-session')host('inspect-session',{id});
+  else if(action==='session-workspaces-edit'){
+   const s=data.sessions.find(item=>item.id===id),w=s?.workspaceConfiguration;if(!w)return;
+   const ids=[...new Set([...(s.workspaceChoices||[]),...w.desired])];
+   const choices=ids.map(id=>`<div class="setting-row"><label><input type="checkbox" name="session-workspace" value="${C.escape(id)}" ${w.desired.includes(id)?'checked':''}> ${C.escape(data.workspaces.find(item=>item.id===id)?.name||id)}</label></div>`).join('');
+   modal('Dossiers complémentaires',`<p>Les modifications s’appliquent à la prochaine ouverture de la même conversation. Retirer un dossier peut laisser un accès en lecture.</p>${choices}`,
+    C.button('Enregistrer','session-workspaces-save',`data-id="${C.escape(id)}" data-revision="${w.revision}"`,'primary'));
+   $('#app-modal input[name="session-workspace"]')?.focus();
+  }
+  else if(action==='session-workspaces-save'){
+   const workspaceIds=[...document.querySelectorAll('input[name="session-workspace"]:checked')].map(item=>item.value);
+   host(action,{id,workspaceIds,expectedRevision:Number(el.dataset.revision),changeId:crypto.randomUUID()});
+  }
   else if(['operation-events','inspect-partial'].includes(action))host(action,{id});
   else if(action==='close-modal')$('#app-modal').innerHTML='';
   else if(['refresh','open-console','edit-projects','legacy-history','quit'].includes(action))host(action);
@@ -277,7 +290,8 @@
     else pending.delete(key);
     if(job.action==='project-state'){ui.projectChanges.delete(job.values.project);render();}
     const rename=job.action==='session-control'&&job.values.control?.startsWith('rename:');
-    const dialog=rename&&$('#app-modal [data-action=confirm-rename]')?.dataset.id===job.values.id;
+    const dialogAction=rename?'confirm-rename':job.action==='session-workspaces-save'?job.action:null;
+    const dialog=dialogAction&&$('#app-modal [data-action='+dialogAction+']')?.dataset.id===job.values.id;
     if(message.success!==false){
      if(job.action==='refresh')for(const [target,retained] of pending)if(retained.unconfirmed)pending.delete(target);
      if(dialog)$('#app-modal').innerHTML='';

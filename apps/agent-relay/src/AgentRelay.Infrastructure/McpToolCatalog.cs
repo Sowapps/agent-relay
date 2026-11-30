@@ -9,6 +9,7 @@ public static class McpToolCatalog
 {
     private static object Text(int maximum = 200) => new { type = "string", maxLength = maximum };
     private static object Id() => new { type = "string", format = "uuid" };
+    private static object WorkspaceIds() => new { type = "array", items = Id() };
     private static object List(object items, int maximum = 100) => new { type = "array", items, maxItems = maximum };
     private static object Flag() => new { type = "boolean" };
     private static object ReactionRules() => List(new
@@ -89,6 +90,16 @@ public static class McpToolCatalog
                 CommandId: a.Text("command_id"), AfterRequestId: a.Id("after_request_id")), false, revision: 2),
         Tool("open_session", "Name/create an isolated native conversation attached to an existing authorized project workspace; start without a model prompt.",
             a => new("open_session", a.Id("project_id"), a.Id("endpoint_id"), a.Id("workspace_id"), a.Id("session_id"), DisplayName: a.Text("name")), new { project_id = Id(), endpoint_id = Id(), workspace_id = Id(), session_id = Id(), name = Text(SessionNames.MaximumLength) }, "project_id", "endpoint_id", "workspace_id", "session_id", "name"),
+        Register("open_session", "Open an authorized native conversation, optionally with additional Codex WSL write roots.",
+            new { project_id = Id(), endpoint_id = Id(), workspace_id = Id(), session_id = Id(), name = Text(SessionNames.MaximumLength),
+                additional_workspace_ids = WorkspaceIds() }, ["project_id", "endpoint_id", "workspace_id", "session_id", "name"],
+            a => new("open_session", a.Id("project_id"), a.Id("endpoint_id"), a.Id("workspace_id"), a.Id("session_id"),
+                DisplayName: a.Text("name"), AdditionalWorkspaces: a.Workspaces("additional_workspace_ids")), false, revision: 2),
+        Tool("set_session_workspaces", "Set the complete list of additional Codex WSL write roots. Read the desired revision first; changes apply on reopen.",
+            a => new("set_session_workspaces", SessionId: a.Id("session_id"), WorkspaceChange: new(a.Id("change_id")!.Value,
+                a.Value.GetProperty("expected_revision").GetInt64(), a.Workspaces("workspace_ids")!)),
+            new { session_id = Id(), change_id = Id(), expected_revision = new { type = "integer", minimum = 0 }, workspace_ids = WorkspaceIds() },
+            "session_id", "change_id", "expected_revision", "workspace_ids"),
         Tool("list_sessions", "Page retained project sessions owned by this participant; inspect one for actual readiness.",
             a => new("list_sessions", Query: a.Query()), Query(), "project_id"),
         Tool("get_session", "Read authorized session context, native readiness and retained conversation identity.",
@@ -191,6 +202,8 @@ public static class McpToolCatalog
     {
         internal string? Text(string key) => Value.TryGetProperty(key, out var value) ? value.GetString() : null;
         internal Guid? Id(string key) => Value.TryGetProperty(key, out var value) ? value.GetGuid() : null;
+        internal Guid[]? Workspaces(string key) => Value.TryGetProperty(key, out var value)
+            ? value.EnumerateArray().Select(item => item.GetGuid()).ToArray() : null;
         internal ProjectAction Control(string action) => new("control_session", SessionId: Id("session_id"), Control: action);
         internal ReadQuery Query() => new(Id("project_id")!.Value, Id("endpoint_id"), Id("session_id"), Id("task_id"),
             Text("kind"), Text("state"), Text("search"), Text("since") is { } since ? DateTimeOffset.Parse(since) : null,

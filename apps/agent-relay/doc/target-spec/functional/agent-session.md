@@ -18,6 +18,12 @@ Project membership and workspace authorization are owned by the [configuration t
 
 The local operating profile supports a Windows Codex principal communicating with either a Codex or a Claude Code agent in WSL. Both WSL client profiles are required. Product-wide role neutrality is preserved (evidence `2026-10-28-mvp-supports-local-work-and-both-agent-clients`).
 
+## Additional workspaces
+
+The designated project manager can set additional project workspaces at creation and change them on any retained session in that project. Session owners and holders of an explicit session management mandate can manage their session. This keeps the primary workspace, session ID and native conversation unchanged. A role label alone carries no grant. See evidence `2026-11-30-session-additional-workspaces`.
+
+Acceptance requires the desired and last confirmed assignments to be independently visible, a stale revision or reused change identity to have an explicit outcome, and an interrupted change to retain its intent without replaying a prompt or starting a second conversation. Applying a change on an existing native session requires the adapter to confirm its effective configuration. An explicitly closed session stays closed until reopened. Removing an assignment withdraws the access granted by it. An independently available access route, including a readable directory or a containing workspace, can remain. Path exclusion is a separate capability.
+
 ## Agent message replies
 
 A message addressed to an authorized WSL agent reaches that agent, and the message it produces in reply returns through the relay to the Windows pilot. Direct command output is not substituted for

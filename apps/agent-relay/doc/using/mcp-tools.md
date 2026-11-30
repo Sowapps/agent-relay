@@ -38,7 +38,8 @@ Parameters ending in `_id` are UUIDs, except `command_id` which is a configured 
 | list_profiles | none | Compatibility alias of list_projects |
 | inspect_host | project_id, endpoint_id | Explicit environment inspection |
 | execute_command | project_id, endpoint_id, workspace_id, command_id | request_id, after_request_id (revision 2); configured direct command, no model |
-| open_session | project_id, endpoint_id, workspace_id, session_id, name | Prepare/start conversation without model prompt |
+| open_session | project_id, endpoint_id, workspace_id, session_id, name, additional_workspace_ids (rev. 2, optional) | Prepare/start a conversation without a model prompt |
+| set_session_workspaces | session_id, change_id, expected_revision, workspace_ids | Record the full additional write-root list for a retained Codex WSL session |
 | list_sessions | project_id | Query fields below; retained owned sessions |
 | get_session | session_id | Inspect native readiness |
 | read_session_terminal | session_id | Read the live viewport of the owned session with session.manage |
@@ -91,6 +92,8 @@ Use `read_inbox` for the original project and session, then `get_result` with th
 ### Inspect and answer a native approval
 
 Codex can still request permission on the first `relay_project.discover_operations` call. Relay advertises discovery as read-only; Codex decides whether its approval policy requires a prompt. Read the owned terminal and use its current revision for an explicit one-time decision when the choices are recognized. For an incomplete or unsupported prompt, read the returned text and use the existing Escape operation to cancel the native interaction if needed. A Codex policy override belongs to that one named read-only tool; the generic `invoke_operation` tool can mutate state and must keep its existing approval policy.
+
+See [additional workspaces](sessions-and-mcp.md#additional-workspaces) for the apply sequence, revisions and error handling.
 
 For an expired approval with an explicitly stopped or retired session, follow the retained stop result. For a non-retired session reported `not_started`, an explicit `reopen_session` verifies that the original native process and its tracked children are absent and reopens the pinned conversation. The prior request remains expired, with its effects unconfirmed. An existing prompt, missing original history, or an unverified process keeps the guard in place.
 

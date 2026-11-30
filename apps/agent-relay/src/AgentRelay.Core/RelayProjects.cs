@@ -174,6 +174,38 @@ public sealed class ProjectPolicy(IProjectConfigurationStore configuration)
         Relative(transfer.Source.RelativePath); Relative(transfer.Destination.RelativePath);
     }
 
+    public void DemandSessionWorkspaceManagement(CallerIdentity caller, SessionSnapshot session)
+    {
+        if (CanControlSession(caller, session, RelayCapabilities.ManageSession))
+            DemandSession(caller, session, RelayCapabilities.ManageSession);
+        else
+            Demand(caller, session.Scope.ProjectId, RelayCapabilities.ManageProject);
+    }
+
+    public Guid[] SessionWorkspaceChoices(CallerIdentity caller, OperationScope scope)
+    {
+        var configuration = Configuration();
+        var sender = configuration.Memberships.SingleOrDefault(item => item.ProjectId == scope.ProjectId && item.EndpointId == caller.EndpointId);
+        var receiver = configuration.Memberships.SingleOrDefault(item => item.ProjectId == scope.ProjectId && item.EndpointId == scope.RecipientId);
+        if (!caller.ProjectIds.Contains(scope.ProjectId) || sender?.Capabilities.Contains(RelayCapabilities.LocalWork) != true ||
+            receiver?.Capabilities.Contains(RelayCapabilities.LocalWork) != true)
+            return [];
+        return sender.Workspaces.Where(item => item.Read && item.Write && item.WorkspaceId != scope.WorkspaceId &&
+            receiver.Workspaces.Any(access => access.WorkspaceId == item.WorkspaceId && access.Read && access.Write))
+            .Select(item => item.WorkspaceId).ToArray();
+    }
+
+    /// <summary>Authorize additional write roots for this participant within this project.</summary>
+    public RelayWorkspace[] SessionWorkspaces(CallerIdentity caller, OperationScope scope, Guid[] ids)
+    {
+        if (ids.Any(id => id == Guid.Empty || id == scope.WorkspaceId) || ids.Distinct().Count() != ids.Length)
+            throw new RelayException("invalid_workspace", "Additional workspaces must be distinct and exclude the primary workspace.", false);
+        if (ids.Length == 0) return [];
+        var sender = Demand(caller, scope.ProjectId, RelayCapabilities.LocalWork);
+        var value = Configuration();
+        return ids.Order().Select(id => DemandLocalWorkspace(value, sender, scope.ProjectId, id, scope.RecipientId, additional: true)).ToArray();
+    }
+
     public void LocalWork(CallerIdentity caller, Guid projectId, Guid workspaceId, Guid recipientId)
     {
         using var lease = Pin();
@@ -192,12 +224,14 @@ public sealed class ProjectPolicy(IProjectConfigurationStore configuration)
         DemandLocalWorkspace(value, sender, projectId, workspaceId, recipientId);
     }
 
-    private static void DemandLocalWorkspace(ProjectConfiguration value, ProjectMembership sender, Guid projectId, Guid workspaceId, Guid recipientId)
+    private static RelayWorkspace DemandLocalWorkspace(ProjectConfiguration value, ProjectMembership sender, Guid projectId, Guid workspaceId, Guid recipientId, bool additional = false)
     {
-        var workspace = value.Workspaces.SingleOrDefault(item => item.Id == workspaceId && item.EndpointId == recipientId);
+        var workspace = value.Workspaces.SingleOrDefault(item => item.Id == workspaceId && (additional || item.EndpointId == recipientId));
         var receiver = value.Memberships.SingleOrDefault(item => item.ProjectId == projectId && item.EndpointId == recipientId);
         bool Writes(ProjectMembership member) => member.Workspaces.Any(access => access.WorkspaceId == workspaceId && access.Read && access.Write);
-        if (workspace is null || receiver is null || !receiver.Capabilities.Contains(RelayCapabilities.LocalWork) || !Writes(sender) || !Writes(receiver)) Denied();
+        if (workspace is null || receiver is null || !receiver.Capabilities.Contains(RelayCapabilities.LocalWork) || !Writes(sender) || !Writes(receiver) ||
+            !value.Memberships.Any(member => member.ProjectId == projectId && member.EndpointId == workspace.EndpointId)) Denied();
+        return workspace!;
     }
 
     public static void Relative(string path)

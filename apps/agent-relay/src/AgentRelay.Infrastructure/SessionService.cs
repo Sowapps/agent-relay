@@ -16,6 +16,8 @@ public sealed class SessionService
     private readonly WslBridge bridge;
     private readonly SqliteDocuments<RelaySession> store;
     private readonly SqliteDocuments<SessionRuntimeObservation> observations;
+    private readonly RelayDatabase database;
+    internal SessionWorkspaceStore Workspaces { get; }
     private readonly SemaphoreSlim observationGate = new(1, 1);
     private static readonly RuntimeStamp Host = new(Guid.NewGuid().ToString("N"), AgentRelay.Protocol.McpProcessIdentity.StartedAt);
     private readonly SemaphoreSlim creation = new(1, 1);
@@ -25,9 +27,10 @@ public sealed class SessionService
 
     internal SessionService(RelayDatabase database, SettingsStore settings, ISessionRuntime agents, WslBridge bridge)
     {
-        dataDirectory = database.DataDirectory; this.settings = settings; this.agents = agents; this.bridge = bridge;
+        dataDirectory = database.DataDirectory; this.database = database; this.settings = settings; this.agents = agents; this.bridge = bridge;
         store = new(database, "sessions");
         observations = new(database, "session_runtime");
+        Workspaces = new(database);
     }
 
     internal async Task<bool> VerifyDormantRetainedRootForArchiveAsync(RelaySession session, CancellationToken token)
@@ -78,11 +81,16 @@ public sealed class SessionService
         {
             var record = await store.FindAsync(id, token);
             if (record is not null && (record.ProfileId != profileId || record.Name != name)) throw new RelayException("id_conflict", "This session identifier already has another definition.");
+            if (record is not null && !MatchesDefinition(record.Definition, definition))
+                throw new RelayException("id_conflict", "The session belongs to a different project, participant or workspace.");
             if (record is not null && record.State is not ("preparing" or "setup_failed")) return record;
+            definition = record?.Definition ?? definition;
             var template = settings.Load().Profiles.SingleOrDefault(profile => profile.Id == profileId)
                 ?? throw new RelayException("not_found", "The configured profile does not exist.");
             if (definition is not null) template = template with { AllowLocalWork = definition.AllowLocalWork, Workspace = definition.Workspace.Location };
             if (template.Client == "command") throw new RelayException("capability_denied", "Native sessions require a Codex or Claude profile.");
+            if (definition?.AdditionalWorkspaces is { Length: > 0 } additional)
+                await VerifyWorkspaceTargetsAsync(definition, template, additional, token);
             record ??= new(id, name.Trim(), profileId, template, RuntimePaths.NativeSession(id), "preparing", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,
                 WindowsWorkspace: RuntimePaths.SessionWorkspace(dataDirectory, id));
             record = record with { WindowsWorkspace = record.WindowsWorkspace ?? RuntimePaths.SessionWorkspace(dataDirectory, id), Definition = definition ?? record.Definition };
@@ -100,6 +108,17 @@ public sealed class SessionService
             return record;
         }
         finally { creation.Release(); }
+    }
+
+    private static bool MatchesDefinition(SessionDefinition? retained, SessionDefinition? requested)
+    {
+        if (requested is null) return retained is null;
+        if (retained is null || retained.Scope != requested.Scope ||
+            !ScopedSessionContext.SameWorkspace(retained.Workspace, requested.Workspace)) return false;
+        if (requested.AdditionalWorkspaces is not { } initial) return true;
+        var prior = retained.AdditionalWorkspaces ?? [];
+        return prior.Length == initial.Length && prior.Zip(initial)
+            .All(pair => ScopedSessionContext.SameWorkspace(pair.First, pair.Second));
     }
 
     public async Task<WslProfile> ResolveAsync(Guid id, string profileId, CancellationToken token, bool allowClosed = false)
@@ -178,6 +197,14 @@ public sealed class SessionService
         if (status.State != "ready")
             throw new RelayException(status.State == "awaiting_approval" ? "session_awaiting_approval" : "session_not_ready",
                 $"Native session is {status.State}. {status.Message} No work was dispatched.", false);
+        if (session.Definition is { } definition)
+        {
+            await ConfirmWorkspaceLaunchAsync(definition, status, token);
+            var configuration = await Workspaces.ReadAsync(definition, token);
+            if (configuration.View.Pending || ((configuration.Revision != 0 || configuration.Desired.Length != 0) &&
+                status.WorkspaceRevision != configuration.Revision))
+                throw new RelayException("session_workspaces_pending", "Close at rest and reopen the same conversation to verify the workspace change.", false);
+        }
         return status;
     }
 
@@ -193,7 +220,20 @@ public sealed class SessionService
 
     private async Task<AgentStatus> StartNativeAsync(RelaySession session, WslProfile profile, CancellationToken token, bool requirePinnedConversation = false)
     {
-        if (session.Definition is { Scope: var scope })
+        var definition = session.Definition;
+        var configuration = definition is null ? null : await Workspaces.ReadAsync(definition, token);
+        try { return await LaunchNativeAsync(session, profile, configuration, token, requirePinnedConversation); }
+        catch (RelayException error) when (definition is not null && configuration?.View.Pending == true)
+        {
+            await Workspaces.RecordFailureAsync(definition, configuration.Revision, error, CancellationToken.None);
+            throw;
+        }
+    }
+
+    private async Task<AgentStatus> LaunchNativeAsync(RelaySession session, WslProfile profile, SessionWorkspaceConfiguration? configuration,
+        CancellationToken token, bool requirePinnedConversation)
+    {
+        if (session.Definition is { Scope: var scope } definition)
         {
             var participant = new ProjectSettingsStore(dataDirectory).Load().Memberships.SingleOrDefault(
                 item => item.ProjectId == scope.ProjectId && item.EndpointId == scope.RecipientId);
@@ -204,9 +244,78 @@ public sealed class SessionService
                     throw new RelayException("adapter_unavailable", "Prepare the scoped MCP transport for this installation before enabling native participant access.", false);
                 profile = profile with { ParticipantMcp = McpTransportInstallation.Launch(dataDirectory, binding, wslStdio: true) };
             }
+            if (configuration is not null && (configuration.Revision != 0 || configuration.Desired.Length != 0))
+            {
+                var existing = await agents.StatusAsync(profile, token);
+                if (!existing.SupportsWorkspaceConfiguration)
+                    throw new RelayException("session_workspace_adapter_unavailable",
+                        "This session's native adapter did not confirm support for additional workspaces. Check WSL and the installed adapter before retrying.", false);
+                profile = profile with { AdditionalWorkspaces = new(configuration.Revision,
+                    await AuthorizeWorkspaceLaunchAsync(session, profile, configuration, token)) };
+                // A conversation which was never started has no retained native identity to pin.
+                requirePinnedConversation |= existing.NativeConversationId is not null;
+            }
         }
-        return await agents.StartAsync(profile, token, resume: true,
+        var status = await agents.StartAsync(profile, token, resume: true,
             requirePinnedConversation: requirePinnedConversation || session.ReleasedApprovalRequestId is not null);
+        if (session.Definition is { } owned) await ConfirmWorkspaceLaunchAsync(owned, status, token);
+        return status;
+    }
+
+    internal async Task ConfirmWorkspaceLaunchAsync(SessionDefinition definition, AgentStatus status, CancellationToken token)
+    {
+        if (status.NativePresent == true && status.State == "ready" && status.WorkspaceRevision is { } revision)
+            await Workspaces.ConfirmAsync(definition, revision, token);
+    }
+
+    internal async Task<NativeWorkspaceRoot[]> VerifyWorkspaceTargetsAsync(SessionDefinition definition, WslProfile profile,
+        RelayWorkspace[] folders, CancellationToken token)
+    {
+        if (folders.Length == 0) return [];
+        if (profile.Client != "codex" || !definition.AllowLocalWork)
+            throw new RelayException("session_workspaces_unsupported", "Additional write roots require a Codex WSL session with local work enabled.", false);
+        var settingsProfiles = settings.Load().Profiles;
+        var endpoints = new ProjectSettingsStore(dataDirectory).Load().Endpoints;
+        var roots = new List<NativeWorkspaceRoot>();
+        var identity = await WorkspaceIdentity.VerifyNativeAsync(database, profile, definition.Workspace, token);
+        var identities = new HashSet<string>(StringComparer.Ordinal) { identity };
+        foreach (var folder in folders)
+        {
+            var endpoint = endpoints.SingleOrDefault(item => item.Id == folder.EndpointId);
+            var target = settingsProfiles.SingleOrDefault(item => item.Id == endpoint?.BindingId);
+            if (endpoint?.AdapterId is not ("wsl-agent" or "wsl-command") || target?.Distribution != profile.Distribution ||
+                target.User != profile.User || !folder.Location.StartsWith('/'))
+                throw new RelayException("session_workspace_environment", $"Workspace {folder.Id:D} is outside this Codex WSL environment.", false);
+            identity = await WorkspaceIdentity.VerifyNativeAsync(database, profile, folder, token);
+            if (!identities.Add(identity))
+                throw new RelayException("session_workspace_alias", $"Workspace {folder.Id:D} duplicates another assigned directory.", false);
+            roots.Add(new(folder.Location, identity));
+        }
+        return roots.ToArray();
+    }
+
+    private async Task<NativeWorkspaceRoot[]> AuthorizeWorkspaceLaunchAsync(RelaySession session, WslProfile profile,
+        SessionWorkspaceConfiguration configuration, CancellationToken token)
+    {
+        if (configuration.Desired.Length == 0) return [];
+        var definition = session.Definition!;
+        var policy = new ProjectPolicy(new ProjectSettingsStore(dataDirectory));
+        using var snapshot = policy.Pin();
+        var caller = new CallerIdentity(configuration.Actor, [definition.Scope.ProjectId]);
+        policy.DemandSessionWorkspaceManagement(caller, new(session.Id, session.Name, definition.Scope, session.State));
+        var current = policy.SessionWorkspaces(caller, definition.Scope, configuration.View.Desired);
+        if (!current.Zip(configuration.Desired).All(pair => ScopedSessionContext.SameWorkspace(pair.First, pair.Second)))
+            throw new RelayException("session_workspace_changed", "An assigned workspace moved. Review the session configuration before reopening.", false);
+        return await VerifyWorkspaceTargetsAsync(definition, profile, current, token);
+    }
+
+    internal async Task<NativeWorkspaceLaunch?> WorkspaceDispatchAsync(RelaySession session, WslProfile profile, CancellationToken token)
+    {
+        var configuration = await Workspaces.ReadAsync(session.Definition!, token);
+        if (configuration.View.Pending)
+            throw new RelayException("session_workspaces_pending", "Apply the workspace configuration before sending a new prompt.", false);
+        return configuration is { Revision: 0, Desired.Length: 0 } ? null :
+            new(configuration.Revision, await AuthorizeWorkspaceLaunchAsync(session, profile, configuration, token));
     }
 
     private static void DemandResumable(RelaySession session)

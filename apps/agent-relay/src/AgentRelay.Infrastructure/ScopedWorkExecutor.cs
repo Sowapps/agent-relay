@@ -52,9 +52,10 @@ public sealed class ScopedWorkExecutor(RelayDatabase database, ProjectSettingsSt
         }
         context.ValidateDefinition(record.Definition);
         return new ScopedPreparedWork(dispatchToken => ExecuteMessageAsync(request, record, profile, DemandMessage, retry, attempt,
-            token => bridge.CallAsync(profile, "submit_message", new { request.Id, request.Text, profile.AllowLocalWork, Scope = retainedScope,
+            async token => await bridge.CallAsync(profile, "submit_message", new { request.Id, request.Text, profile.AllowLocalWork, Scope = retainedScope,
                 ExpectedNativeGeneration = retry.NativeGeneration, ExpectedDistributionGeneration = retry.DistributionGeneration,
-                ExpectedWorkspaceIdentity = retry.WorkspaceIdentity, NativeAttempt = attempt }, token), dispatchToken));
+                ExpectedWorkspaceIdentity = retry.WorkspaceIdentity, NativeAttempt = attempt,
+                ExpectedWorkspaces = await sessions.WorkspaceDispatchAsync(record, profile, token) }, token), dispatchToken));
     }
 
     private async Task<WorkResult> ExecuteMessageAsync(WorkRequest request, RelaySession session, WslProfile profile,

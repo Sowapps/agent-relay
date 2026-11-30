@@ -7,7 +7,7 @@ namespace AgentRelay.Infrastructure;
 public sealed record AgentStatus(string ProfileId, string Client, string State, string Message, string Distribution,
     string User, string Workspace, bool ModelPromptSent = false, string? Details = null, string? NativeConversationId = null,
     RuntimeStamp? DistributionRuntime = null, RuntimeStamp? NativeRuntime = null, bool? NativePresent = null,
-    string Activity = "unknown");
+    string Activity = "unknown", long? WorkspaceRevision = null, bool SupportsWorkspaceConfiguration = false);
 public sealed record ProfileContext(string Id, string Name, string Client, string Distribution, string User,
     string Workspace, bool AllowLocalWork, IReadOnlyList<CommandRule> Commands);
 
@@ -57,7 +57,8 @@ public sealed class AgentControl(SettingsStore settings, WslBridge bridge) : ISe
         if (!await gate.WaitAsync(0, token)) return Result(profile, "starting", "This agent already has a startup request in progress.");
         try
         {
-            try { await bridge.CallAsync(profile, "start", new { profile.AllowLocalWork, Resume = resume, RequirePinnedConversation = requirePinnedConversation, profile.ParticipantMcp }, token); }
+            try { await bridge.CallAsync(profile, "start", new { profile.AllowLocalWork, Resume = resume, RequirePinnedConversation = requirePinnedConversation,
+                profile.ParticipantMcp, profile.AdditionalWorkspaces }, token); }
             catch (TimeoutException)
             {
                 var observed = await StatusAsync(profile, token);
@@ -88,6 +89,10 @@ public sealed class AgentControl(SettingsStore settings, WslBridge bridge) : ISe
         return result with {
             NativeConversationId = native.TryGetProperty("nativeConversationId", out var conversation) && conversation.ValueKind == JsonValueKind.String ? conversation.GetString() : null,
             DistributionRuntime = ReadStamp(native, "distributionRuntime"), NativeRuntime = ReadStamp(native, "nativeRuntime"), NativePresent = available,
+            WorkspaceRevision = native.TryGetProperty("workspaceRevision", out var revision) && revision.ValueKind == JsonValueKind.Number
+                ? revision.GetInt64() : null,
+            SupportsWorkspaceConfiguration = native.TryGetProperty("supportsWorkspaceConfiguration", out var supported) &&
+                supported.ValueKind == JsonValueKind.True,
             Activity = result.State == "awaiting_approval" ? "awaiting_approval" :
                 result.State == "ready" && activity is "working" or "waiting_for_input" ? activity : "unknown"
         };

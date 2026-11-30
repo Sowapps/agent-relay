@@ -10,6 +10,10 @@ namespace AgentRelay.Windows.Presentation;
 // A passive, renderer-independent presentation contract. No credential or native binding is exposed.
 internal static class PresentationSnapshot
 {
+    private sealed record ConfigurationView(ProjectConfiguration Value) : IProjectConfigurationStore
+    {
+        public ProjectConfiguration Load() => Value;
+    }
     private static string Key(string prefix, string value) => prefix + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)))[..16].ToLowerInvariant();
     private static string TaskKey(Guid projectId, Guid taskId) => projectId.ToString("D") + ":" + taskId.ToString("D");
     private static string State(string state) => state == "awaiting_approval" ? "attention" : state;
@@ -34,6 +38,8 @@ internal static class PresentationSnapshot
         var operations = observations.SelectMany(item => item.Operations).OrderByDescending(item => item.CreatedAt).ToArray();
         var messages = observations.SelectMany(item => item.Messages).OrderByDescending(item => item.ReceivedAt).ToArray();
         var sessions = observations.SelectMany(item => item.Sessions).ToArray();
+        var workspacePolicy = new ProjectPolicy(new ConfigurationView(configuration));
+        using var policySnapshot = workspacePolicy.Pin();
         var descriptors = configuration.Endpoints.ToDictionary(item => item.Id, item => descriptions.FirstOrDefault(d => d.EndpointId == item.Id)
             ?? new EndpointDescriptor(item.Id, item.AdapterId, "Non renseignée"));
         string ConnectorId(Guid id) => Key("connector-", descriptors[id].Connector + "|" + string.Join(',', descriptors[id].Capabilities ?? []));
@@ -56,6 +62,9 @@ internal static class PresentationSnapshot
             var effective = installed.Where(capability => capability == "session.inspect" ? granted.Contains(RelayCapabilities.ReadHistory) : granted.Contains(capability));
             return UiCapabilities(effective);
         }
+        bool CanEditWorkspaces(SessionSnapshot session) => session.WorkspaceConfiguration is not null &&
+            SessionCapabilities(session).Contains("sessions.manage") &&
+            configuration.Projects.Any(project => project.Id == session.Scope.ProjectId && project.Enabled && !project.ArchiveRequested);
         var tasks = MonitorProjection.Tasks(operations, messages);
         var taskByRequest = tasks.SelectMany(task => task.Operations.Select(operation => (operation.Request.Id, Task: task)))
             .ToDictionary(item => item.Id, item => item.Task);
@@ -116,6 +125,11 @@ internal static class PresentationSnapshot
                 workspaceId = session.Scope.WorkspaceId, state = session.WorkActive ? "running" : State(session.State),
                 time = "État conservé", conversation = session.NativeConversationId, capabilities = SessionCapabilities(session),
                 diagnostic = session.Diagnostic,
+                workspaceConfiguration = session.WorkspaceConfiguration,
+                workspaceCanEdit = CanEditWorkspaces(session),
+                workspaceChoices = CanEditWorkspaces(session)
+                    ? workspacePolicy.SessionWorkspaceChoices(new(session.Scope.SenderId, [session.Scope.ProjectId]), session.Scope)
+                        .Where(id => configuration.Workspaces.Any(item => item.Id == id && item.Location.StartsWith('/'))).ToArray() : [],
                 runtimeObservedAt = session.Runtime is { } runtime ? Stamp(runtime.ObservedAt) : null,
                 approvalDecisionPermitted = configuration.Memberships.Any(member => member.ProjectId == session.Scope.ProjectId &&
                     member.EndpointId == session.Scope.SenderId && member.Capabilities.Contains(RelayCapabilities.DecideApproval, StringComparer.Ordinal))
