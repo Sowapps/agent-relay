@@ -14,6 +14,11 @@ function simulate(message){
   if(!w||w.revision!==message.expectedRevision)return false;
   if(JSON.stringify(w.desired)!==JSON.stringify(message.workspaceIds)){
    w.revision++;w.desired=message.workspaceIds;w.pending=true;
+   const revision=w.revision;
+   setTimeout(()=>{
+    const s=fixture.sessions.find(item=>item.id===message.id),current=s?.workspaceConfiguration;
+    if(current===w&&s.state==='ready'&&w.revision===revision){w.applied=[...w.desired];w.pending=false;snapshot();}
+   },2600);
   }
  }
  else if(message.action==='session-control'){

@@ -246,7 +246,7 @@
    const s=data.sessions.find(item=>item.id===id),w=s?.workspaceConfiguration;if(!w)return;
    const ids=[...new Set([...(s.workspaceChoices||[]),...w.desired])];
    const choices=ids.map(id=>`<div class="setting-row"><label><input type="checkbox" name="session-workspace" value="${C.escape(id)}" ${w.desired.includes(id)?'checked':''}> ${C.escape(data.workspaces.find(item=>item.id===id)?.name||id)}</label></div>`).join('');
-   modal('Dossiers complémentaires',`<p>Les modifications s’appliquent à la prochaine ouverture de la même conversation. Retirer un dossier peut laisser un accès en lecture.</p>${choices}`,
+   modal('Dossiers complémentaires',`<p>Agent Relay applique les modifications au repos en reprenant la même conversation. Retirer un dossier peut laisser un accès en lecture.</p>${choices}`,
     C.button('Enregistrer','session-workspaces-save',`data-id="${C.escape(id)}" data-revision="${w.revision}"`,'primary'));
    $('#app-modal input[name="session-workspace"]')?.focus();
   }

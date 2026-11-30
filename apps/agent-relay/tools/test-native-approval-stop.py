@@ -42,6 +42,67 @@ def dispatch_for(data, scope, native, distribution, allow_work=True):
     return request
 
 
+def idle_restart_scenario(root):
+    from approval_stop import pane
+    from idle_restart import receipt, stop_at_idle
+    from native_clients import start, tmux
+    from native_errors import NativeFailure
+    from relay_files import commit, context
+    profile = root / 'codex'
+    config = profile / 'config'
+    logs = config / 'sessions'
+    logs.mkdir(parents=True)
+    workspace = root.parent.parent / 'workspace'
+    workspace.mkdir()
+    conversation = str(uuid.uuid4())
+    log = logs / f'fixture-{conversation}.jsonl'
+
+    def event(value):
+        log.write_text(json.dumps({'type': 'event_msg', 'payload': {'type': value}}) + '\n')
+
+    entry = root / 'codex-fixture'
+    entry.write_text('#!/usr/bin/env python3\nimport os, sys, time\nfrom pathlib import Path\n'
+                     f'sys.path.insert(0, {str(root.parent.parent / "install")!r})\n'
+                     'from native_clients import process_stamp\nfrom relay_files import commit\n'
+                     f'data=Path({str(profile / "data")!r})\n'
+                     'commit(data/"mcp-initialized.json", {"initialized":True,"nativeAncestors":[process_stamp(os.getpid())["generation"]]})\n'
+                     'commit(data/"argv.json", sys.argv[1:])\ntime.sleep(30)\n')
+    entry.chmod(0o700)
+    (root / 'install').symlink_to(root.parent.parent / 'install', target_is_directory=True)
+    (config / 'config.toml').write_text('sandbox_mode="workspace-write"\napproval_policy="never"\n')
+    commit(profile / 'context.json', context(root, 'codex') | {'workspace': str(workspace), 'nativeExecutable': str(entry)})
+    commit(profile / 'native-conversation.json', {'id': conversation})
+    event('task_started')
+    start(root, 'codex', allow_work=True, resume=True, require_pinned=True)
+    argv = profile / 'data/argv.json'
+    wait_for(argv.exists)
+    _, generation, _ = pane(root, 'codex')
+    assert stop_at_idle(root, 'codex', generation, conversation) == {'conversation': None}
+    assert pane(root, 'codex')[1] == generation
+    event('task_complete')
+    assert stop_at_idle(root, 'codex', 'unexpected', conversation) == {'conversation': None}
+    stop_at_idle(root, 'codex', generation, conversation)
+
+    def observe_stop():
+        try:
+            return stop_at_idle(root, 'codex', None, conversation)['conversation']
+        except NativeFailure as error:
+            if error.code != 'session_runtime_still_active':
+                raise
+            return None
+
+    assert wait_for(observe_stop) == conversation
+    assert receipt(root, 'codex').exists()
+    argv.unlink()
+    start(root, 'codex', allow_work=True, resume=True, require_pinned=True,
+          additional_workspaces={'revision': 1, 'roots': []})
+    wait_for(argv.exists)
+    assert json.loads(argv.read_text())[-2:] == ['resume', conversation]
+    assert pane(root, 'codex')[1] != generation
+    assert pane(root, 'independent') is not None
+    print('NATIVE_IDLE_RESTART=PASS (work and generation guards, retained stop, pinned reopen, independent terminal)')
+
+
 def exercise(base, adapter):
     session = uuid.uuid4()
     root = base / 'sessions' / session.hex
@@ -179,6 +240,7 @@ def exercise(base, adapter):
         assert recover(root, 'codex', previous, True)['stopped']
         assert pane(root, 'independent') is not None
         print('NATIVE_APPROVAL_STOP=PASS (same-kernel maintenance proof, detached writer uncertainty, prior boot recovery)')
+        idle_restart_scenario(root)
     finally:
         if child_stamp is not None and process_stamp(child) == child_stamp:
             os.kill(child, signal.SIGTERM)

@@ -203,7 +203,7 @@ public sealed class SessionService
             var configuration = await Workspaces.ReadAsync(definition, token);
             if (configuration.View.Pending || ((configuration.Revision != 0 || configuration.Desired.Length != 0) &&
                 status.WorkspaceRevision != configuration.Revision))
-                throw new RelayException("session_workspaces_pending", "Close at rest and reopen the same conversation to verify the workspace change.", false);
+                throw new RelayException("session_workspaces_pending", "The running session has not yet confirmed its workspace change. Read its current configuration.", false);
         }
         return status;
     }
@@ -266,6 +266,47 @@ public sealed class SessionService
     {
         if (status.NativePresent == true && status.State == "ready" && status.WorkspaceRevision is { } revision)
             await Workspaces.ConfirmAsync(definition, revision, token);
+    }
+
+    internal async Task ApplyWorkspacesAtIdleAsync(RelaySession session, long revision, CancellationToken token)
+    {
+        var definition = session.Definition!;
+        var configuration = await Workspaces.ReadAsync(definition, token);
+        if (configuration.Revision != revision || !configuration.View.Pending) return;
+
+        DemandResumable(session);
+        var profile = await ResolveAsync(session.Id, session.ProfileId, token);
+        var observed = await agents.StatusAsync(profile, token);
+        if (observed.State == "unavailable")
+            throw new RelayException("session_idle_unavailable", observed.Details ?? observed.Message, false);
+        if (observed.NativePresent == true && observed.State != "ready") return;
+        if (observed.WorkspaceRevision == revision)
+        {
+            await ConfirmWorkspaceLaunchAsync(definition, observed, token);
+            return;
+        }
+        if (observed.NativePresent == true && observed.Activity != "waiting_for_input") return;
+        if (!observed.SupportsWorkspaceConfiguration)
+            throw new RelayException("session_workspace_adapter_unavailable", "Update the owned WSL session adapter before applying changes.", false);
+
+        await AuthorizeWorkspaceLaunchAsync(session, profile, configuration, token);
+        await RestartAtIdleAsync(session, profile, observed, token);
+    }
+
+    /// <summary>Restart the pinned conversation only after its old terminal and tracked processes have been released.</summary>
+    /// <seealso cref="ReopenAsync"/>
+    private async Task RestartAtIdleAsync(RelaySession session, WslProfile profile, AgentStatus observed, CancellationToken token)
+    {
+        var released = await bridge.CallAsync(profile, "stop_at_idle", new
+        {
+            Generation = observed.NativeRuntime?.Generation, Conversation = observed.NativeConversationId
+        }, token);
+        if (!released.TryGetProperty("conversation", out var conversation) || conversation.ValueKind == JsonValueKind.Null)
+            return;
+        var nativeId = conversation.GetString();
+        if (!Guid.TryParse(nativeId, out _) || (observed.NativeConversationId is { } previous && previous != nativeId))
+            throw new RelayException("context_lost", "The idle restart receipt does not match the retained conversation.", false);
+        await StartNativeAsync(session, profile, token, requirePinnedConversation: true);
     }
 
     internal async Task<NativeWorkspaceRoot[]> VerifyWorkspaceTargetsAsync(SessionDefinition definition, WslProfile profile,

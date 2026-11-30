@@ -26,6 +26,23 @@ internal sealed class SessionWorkspaceStore(RelayDatabase database)
     public async Task<SessionWorkspaceConfiguration> ReadAsync(SessionDefinition definition, CancellationToken token) =>
         await store.FindAsync(definition.Id, token) ?? SessionWorkspaceConfiguration.Initial(definition);
 
+    internal async Task<IReadOnlyList<(Guid Session, long Revision)>> PendingAsync(CancellationToken token)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT s.id,json_extract(w.payload,'$.revision')
+            FROM session_workspaces w JOIN sessions s ON s.id=w.id
+            WHERE json_extract(w.payload,'$.revision') <> json_extract(w.payload,'$.appliedRevision')
+              AND json_extract(s.payload,'$.state') NOT IN ('closed','preparing','setup_failed')
+            ORDER BY w.rowid
+            """;
+        using var reader = await command.ExecuteReaderAsync(token);
+        var candidates = new List<(Guid, long)>();
+        while (await reader.ReadAsync(token)) candidates.Add((Guid.Parse(reader.GetString(0)), reader.GetInt64(1)));
+        return candidates;
+    }
+
     public async Task SetAsync(SessionDefinition definition, Guid actor, SessionWorkspaceChange change, RelayWorkspace[] desired,
         CancellationToken token)
     {
@@ -71,7 +88,8 @@ internal sealed class SessionWorkspaceStore(RelayDatabase database)
         try
         {
             var current = await ReadAsync(definition, token);
-            if (current.Revision == revision && current.View.Pending)
+            if (current.Revision == revision && current.View.Pending &&
+                (current.Diagnostic?.Code != error.Code || current.Diagnostic?.Message != error.Message))
                 await store.SaveAsync(definition.Id, current with
                 { Diagnostic = new(error.Code, error.Message, DateTimeOffset.UtcNow) }, token);
         }

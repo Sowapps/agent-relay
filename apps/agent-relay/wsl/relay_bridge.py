@@ -7,6 +7,7 @@ import uuid
 from relay_files import commit, messages, root_path, context, message_page, workspace, find_reply
 import native_clients
 import approval_stop
+import idle_restart
 import terminal_control
 from transfer_files import transfer
 from native_errors import envelope
@@ -28,6 +29,8 @@ def main():
                                     request.get('additionalWorkspaces'))
     if action in ['stop', 'interrupt'] and profile != 'command':
         return native_clients.control(root, profile, action == 'stop')
+    if action == 'stop_at_idle':
+        return idle_restart.stop_at_idle(root, profile, request.get('generation'), request.get('conversation'))
     if profile != 'command' and action == 'read_terminal':
         return terminal_control.read(root, profile, request['sessionId'])
     if profile != 'command' and action == 'inspect_turn':

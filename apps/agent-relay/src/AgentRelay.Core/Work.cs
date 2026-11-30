@@ -129,6 +129,10 @@ public sealed class WorkService : IAsyncDisposable
     public bool IsSessionActive(Guid sessionId) => preparing.Values.Any(item => item.Request.SessionId == sessionId) ||
         running.TryGetValue("session:" + sessionId, out var task) && !task.IsCompleted;
 
+    internal async Task<bool> HasUnsettledSessionWorkAsync(Guid id, CancellationToken token) =>
+        IsSessionActive(id) || await store.SessionHasDeferredWorkAsync(id, token, includeReplies: true) ||
+        (await RetainedApprovalsAsync(id, token)).Count != 0 || IsSessionActive(id);
+
     public WorkService(IWorkStore store, IWorkExecutor executor, Func<IReadOnlyCollection<WorkCapability>> capabilities, int maximumConcurrency = 4)
     {
         if (maximumConcurrency is < 1 or > 64) throw new ArgumentOutOfRangeException(nameof(maximumConcurrency));

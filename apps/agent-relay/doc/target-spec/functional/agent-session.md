@@ -24,6 +24,8 @@ The designated project manager can set additional project workspaces at creation
 
 Acceptance requires the desired and last confirmed assignments to be independently visible, a stale revision or reused change identity to have an explicit outcome, and an interrupted change to retain its intent without replaying a prompt or starting a second conversation. Applying a change on an existing native session requires the adapter to confirm its effective configuration. An explicitly closed session stays closed until reopened. Removing an assignment withdraws the access granted by it. An independently available access route, including a readable directory or a containing workspace, can remain. Path exclusion is a separate capability.
 
+An open session applies pending folder changes automatically at verified idle. Its project operations must be settled, its native client must be waiting for input, and the original process must release the terminal before Agent Relay can restart the pinned conversation. A retained request or an unavailable proof defers the change and leaves manual recovery accessible. The session gate and the native idle-restart proof are reusable for other explicitly requested maintenance. See evidence `2026-11-30-reusable-idle-restart`.
+
 ## Agent message replies
 
 A message addressed to an authorized WSL agent reaches that agent, and the message it produces in reply returns through the relay to the Windows pilot. Direct command output is not substituted for

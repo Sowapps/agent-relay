@@ -83,7 +83,7 @@ public static class McpErrors
             "session_retired_for_cancellation" => "open_new_session",
             "workspace_unavailable" or "workspace_identity_changed" or "session_workspace_changed" or
                 "session_workspace_environment" or "session_workspace_alias" or "session_workspace_protected" => "verify_workspace_assignment",
-            "session_workspaces_pending" or "session_workspaces_conflict" => "get_session",
+            "session_workspaces_pending" or "session_workspaces_conflict" or "session_idle_unverified" or "session_idle_unavailable" => "get_session",
             "session_workspace_adapter_unavailable" => "inspect_relay_runtime",
             "session_not_ready" or "session_generation_changed" or "session_awaiting_approval" or "context_lost" or
                 "session_runtime_still_active" or "session_closure_changed" => "inspect_session",

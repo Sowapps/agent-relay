@@ -2,7 +2,10 @@ using AgentRelay.Core;
 
 namespace AgentRelay.Infrastructure;
 
-public sealed record NativeAdapters(IRelaySessions Sessions, IScopedWorkAdapter Executor, IReactionRelease ReactionRelease);
+public sealed record NativeAdapters(IRelaySessions Sessions, IScopedWorkAdapter Executor, IReactionRelease ReactionRelease)
+{
+    internal SessionWorkspaceMaintenance? WorkspaceMaintenance { get; init; }
+}
 
 // Single composition owner used by production and native-adapter integration checks.
 public static class NativeAdapterComposition
@@ -33,7 +36,8 @@ public static class NativeAdapterComposition
         {
             ["wsl-agent"] = executor, ["wsl-command"] = executor, ["windows-command"] = executor
         }, executor);
-        return new(router, work, new NativeReactionRelease(context, sessions, bridge));
+        return new(router, work, new NativeReactionRelease(context, sessions, bridge))
+        { WorkspaceMaintenance = new(sessions, context) };
     }
 }
 

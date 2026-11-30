@@ -234,7 +234,7 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
         using var lease = await Gate(sessionId, token, wait: true);
         var session = await OwnedAsync(caller, sessionId, RelayCapabilities.SendMessage, token);
         if (session.WorkspaceConfiguration?.Pending == true)
-            throw new RelayException("session_workspaces_pending", "Reopen the retained conversation to apply its workspace changes before sending new work.", false);
+            throw new RelayException("session_workspaces_pending", "Workspace changes are pending. Read the session's current configuration before sending new work.", false);
         var scope = policy.Message(caller, session.Scope.ProjectId, session.Scope.RecipientId, session.Scope.WorkspaceId);
         return await work.SubmitAsync(new(requestId, scope.RecipientId.ToString("D"), "message", text, SessionId: sessionId,
             Scope: scope, TaskId: taskId ?? requestId, AttemptId: requestId, SessionOwnerId: DelegatingOwner(session, caller),

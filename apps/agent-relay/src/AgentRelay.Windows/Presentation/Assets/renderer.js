@@ -159,7 +159,7 @@ window.createRelayRenderer=(getData,getUI)=>{
   const labels=ids=>ids.map(id=>e(data.workspaces.find(item=>item.id===id)?.name||id)).join(', ')||'Aucun';
   return `<section class="detail-section"><h3>Dossiers complémentaires</h3><p>Ajoutez des dossiers du projet dans lesquels cette session peut écrire.</p>
    ${facts([['Configurés',labels(w.desired)],['Dernière configuration appliquée',labels(w.applied)]])}
-   ${w.pending?'<p role="status">Modification enregistrée. Une fois le travail terminé, fermez puis rouvrez cette session pour appliquer les dossiers.</p>':''}
+   ${w.pending?'<p role="status">'+(s.state==='closed'?'Les dossiers seront appliqués à la prochaine ouverture.':'Modification enregistrée. Agent Relay applique les dossiers dès que la session est au repos.')+'</p>':''}
    ${w.diagnostic?`<p role="alert">${e(w.diagnostic.message)} <code>${e(w.diagnostic.code)}</code></p>`:''}
    ${s.workspaceCanEdit&&(s.workspaceChoices?.length||w.desired.length)?b('Modifier les dossiers','session-workspaces-edit',`data-id="${e(s.id)}"`,'quiet'):''}
   </section>`;

@@ -95,7 +95,7 @@ public static class McpToolCatalog
                 additional_workspace_ids = WorkspaceIds() }, ["project_id", "endpoint_id", "workspace_id", "session_id", "name"],
             a => new("open_session", a.Id("project_id"), a.Id("endpoint_id"), a.Id("workspace_id"), a.Id("session_id"),
                 DisplayName: a.Text("name"), AdditionalWorkspaces: a.Workspaces("additional_workspace_ids")), false, revision: 2),
-        Tool("set_session_workspaces", "Set the complete list of additional Codex WSL write roots. Read the desired revision first; changes apply on reopen.",
+        Tool("set_session_workspaces", "Set the complete list of additional Codex WSL write roots. Read the desired revision first; Agent Relay applies changes when the open session reaches verified idle.",
             a => new("set_session_workspaces", SessionId: a.Id("session_id"), WorkspaceChange: new(a.Id("change_id")!.Value,
                 a.Value.GetProperty("expected_revision").GetInt64(), a.Workspaces("workspace_ids")!)),
             new { session_id = Id(), change_id = Id(), expected_revision = new { type = "integer", minimum = 0 }, workspace_ids = WorkspaceIds() },

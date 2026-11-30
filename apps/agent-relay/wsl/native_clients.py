@@ -158,6 +158,15 @@ def start(root, client, allow_work=False, resume=False, require_pinned=False, pa
             if launched['allowLocalWork'] != allow_work or launched.get('participantMcp') != participant_mcp:
                 raise NativeFailure('session_configuration_changed', 'Reopen the dedicated conversation to apply its updated participant configuration.', False)
             return {'available': True, 'alreadyRunning': True}
+    from idle_restart import note_launch, receipt, verify_stopped
+    idle_receipt = receipt(root, client)
+    if idle_receipt.exists() or idle_receipt.is_symlink():
+        stopped_conversation = verify_stopped(root, client)
+        if not stopped_conversation:
+            raise NativeFailure('session_runtime_still_active', 'The previous idle runtime still has processes. Wait for them to exit.', False)
+        demand_pinned_conversation(folder, client, binding)
+        if not resume or json.loads(pinned.read_text())['id'] != stopped_conversation:
+            raise NativeFailure('context_lost', 'Idle restart must resume the same conversation.', False)
     project_entry = project_mcp_entry(participant_mcp)
     (folder / 'data/mcp-initialized.json').unlink(missing_ok=True)
     environment = {'DISABLE_AUTOUPDATER': '1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
@@ -207,6 +216,8 @@ def start(root, client, allow_work=False, resume=False, require_pinned=False, pa
     wrapper = folder / 'launch.py'
     wrapper.write_text('import os,sys\nfrom pathlib import Path\nsys.path.insert(0,'+repr(str(root/'install'))+')\nfrom native_clients import client_environment\nos.environ.update(' + repr(environment) + ')\nos.environ.update(client_environment(Path('+repr(str(root))+'),'+repr(client)+'))\nos.execv(' + repr(argv[0]) + ',' + repr(argv) + ')\n')
     tmux(root, 'new-session', '-d', '-s', client, '-c', str(assigned), '-x', '170', '-y', '45', 'python3', str(wrapper))
+    if idle_receipt.exists():
+        note_launch(root, client)
     return {'available': True, 'modelPromptSent': False}
 
 
@@ -417,6 +428,9 @@ def submit(root, client, request):
     dispatch.demand_previous_proof(request, turn)
     if (reply := find_reply(root, client, identifier)) is not None:
         return {'reply': reply, 'messages': [reply], 'attemptDispatched': False}, None
+    if current['nativeRuntime'] and current.get('nativeConversationId'):
+        from idle_restart import confirm_launch
+        confirm_launch(root, client, current['nativeConversationId'], current['nativeRuntime']['generation'])
     # Exclusive intent precedes terminal input. A missing proof never authorizes another send.
     dispatch.record_intent(request, prompt)
     submit_prompt(root, client, identifier, prompt, current['paneId'])

@@ -91,6 +91,7 @@ public sealed class ProjectCoordinator : IAsyncDisposable
     private readonly Task replyLoop;
     private readonly Task reactionLoop;
     private readonly Task followUpLoop;
+    private readonly Task workspaceLoop;
     private readonly ProjectReactionService reactions;
     private readonly SettingsStore technical;
 
@@ -115,6 +116,8 @@ public sealed class ProjectCoordinator : IAsyncDisposable
         var replies = new ReplyMonitor(store, (IReplyObservation)executor, reportError);
         var followUps = new CancellationFollowUpMonitor(store, Application, reportError);
         followUpLoop = RunBackgroundSweepAsync(promotion, followUps.SweepAsync, reportError);
+        workspaceLoop = RunBackgroundSweepAsync(promotion,
+            token => native.WorkspaceMaintenance!.SweepAsync(Application, reportError, token), reportError);
         replyLoop = Task.Run(async () =>
         {
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
@@ -328,7 +331,7 @@ public sealed class ProjectCoordinator : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         archiveStop.Cancel();
-        try { await Task.WhenAll(archiveLoop, replyLoop, reactionLoop, followUpLoop); }
+        try { await Task.WhenAll(archiveLoop, replyLoop, reactionLoop, followUpLoop, workspaceLoop); }
         finally { archiveStop.Dispose(); await Work.DisposeAsync(); }
     }
 }
