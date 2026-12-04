@@ -50,7 +50,7 @@ Parameters ending in `_id` are UUIDs, except `command_id` which is a configured 
 | start_session | session_id | Explicit model-free start/reconnection |
 | start_agent | session_id | Alias of start_session |
 | reopen_session | session_id | Reopen the same retained conversation |
-| send_session_message | session_id, text | request_id, task_id, after_request_id (revision 2); starts an authorized model turn |
+| send_session_message | session_id, text | request_id, task_id, after_request_id (revision 2), wait_for_delivery and delivery_wait_seconds (revision 3); starts an authorized model turn |
 | send_agent_message | session_id, text | request_id, task_id; compatibility alias |
 | interrupt_session | session_id | Request interruption, not rollback |
 | close_session | session_id | Revision 2 accepts optional request_id to guard the exact approval cancellation; also closes an idle terminal |
@@ -74,6 +74,10 @@ Tool results include MCP content plus structuredContent. The project reply holds
 `get_session` may include `runtime` with the observed relay host, WSL distribution and native process generations, their start times, the observation time and a `cause`. Missing stamps and `unknown` mean the runtime could not establish that fact. These generations are distinct from the MCP build generation. A cause describes the latest confirmed transition. It can be `initial_observation`, `host_restart`, `wsl_restart`, `native_exit` or `native_started_or_replaced`.
 
 Before accepting a new message, the relay verifies that the assigned session is ready. A caller with both message and session management grants can trigger a model-free restart of a stopped session only when the original native conversation can be verified. `session_not_ready`, `session_awaiting_approval` or `context_lost` call for session inspection. A generation change before injection can fail an already accepted request without dispatch. An unconfirmed injection remains uncertain; retain its ID and inspect the result or correlated inbox reply. Never replay it.
+
+`get_session` and a successful reopen report `admission.state` separately from the native activity and the operation status. A refusal can return `error.blockers[]`. Follow its cause, evidence source and date, next operation, required grant and authorized actor. The retained request ID is visible when the connection can read project history. A ready admission is an observation at a point in time. Later changes are rechecked when sending.
+
+On revision 3, `wait_for_delivery: true` waits up to 10 seconds for a mechanical receipt. Supply `delivery_wait_seconds` to choose 0–60 seconds. A wait requires an explicit `request_id`. The top-level `delivery` retains registration time, terminal delivery state and receipt, and whether a correlated agent reply arrived. Receipt identity includes request, session, attempt, native generation and the terminal input time. A timeout ends only the wait. Read the original request afterwards with `get_result`. A crash between terminal input and writing the receipt can leave the delivery unconfirmed. Keep the existing identity and inspect its retained reply or attempt before choosing an explicit replacement.
 
 Authorized commands and distinct sessions can use the same workspace concurrently, within the host capacity. When you use this MCP, coordinate concurrent access to files and Git operations according to your project's rules. A scoped transfer can return `transfer_destination_busy` if another transfer is writing to the same destination file. `workspace_unavailable` and `workspace_identity_changed` require checking the assigned path. A directory replacement needs an explicit reviewed workspace assignment.
 

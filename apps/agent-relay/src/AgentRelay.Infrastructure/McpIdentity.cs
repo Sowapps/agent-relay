@@ -8,7 +8,7 @@ using AgentRelay.Protocol;
 
 namespace AgentRelay.Infrastructure;
 
-public sealed record McpFailureData(string Code, string Message, string Recovery, string Execution, string? DiagnosticId);
+public sealed record McpFailureData(string Code, string Message, string Recovery, string Execution, string? DiagnosticId, SessionBlocker[]? Blockers = null);
 public sealed record McpFailureEnvelope(McpFailureData Error);
 public sealed record McpConnectionStatus(string Version, string ContractHash, string Generation, McpHostStatus Host, string? InstanceId, string? BrokerVersion, bool ClientRefreshRequired, bool AutomaticClientReload, string Recovery,
     UpdateFailureSummary? LastUpdateError = null, InstallationUpdateView? Update = null);
@@ -89,6 +89,6 @@ public static class McpErrors
                 "session_runtime_still_active" or "session_closure_changed" => "inspect_session",
             _ => "inspect_before_retry"
         };
-        return new { isError = true, structuredContent = new McpFailureEnvelope(new(code, message, recovery, error is RelayException { EffectsPossible: false } ? "not_started" : "unconfirmed", diagnosticId)), content = new[] { new { type = "text", text = message + " [" + code + "]" } } };
+        return new { isError = true, structuredContent = new McpFailureEnvelope(new(code, message, recovery, error is RelayException { EffectsPossible: false } ? "not_started" : "unconfirmed", diagnosticId, (error as RelayException)?.Blockers)), content = new[] { new { type = "text", text = message + " [" + code + "]" } } };
     }
 }

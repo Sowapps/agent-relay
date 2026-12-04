@@ -1,0 +1,118 @@
+using AgentRelay.Core;
+using AgentRelay.Infrastructure;
+using System.Text.Json;
+
+internal static class SessionAdmissionScenarios
+{
+    public static async Task Run(string data)
+    {
+        var token = CancellationToken.None;
+        var project = Guid.NewGuid();
+        var owner = new RelayEndpoint(Guid.NewGuid(), "Owner", "local-files", "local");
+        var receiver = new RelayEndpoint(Guid.NewGuid(), "Codex", "wsl-agent", "codex");
+        var folder = new RelayWorkspace(Guid.NewGuid(), receiver.Id, "Folder", "/fixture");
+        var scope = new OperationScope(project, owner.Id, receiver.Id, folder.Id);
+        var session = Guid.NewGuid();
+        var caller = new CallerIdentity(owner.Id, [project]);
+        var grants = new[] { RelayCapabilities.ReadHistory, RelayCapabilities.ManageSession, RelayCapabilities.SendMessage, RelayCapabilities.ReadFile };
+        var policy = new ProjectPolicy(new Configuration(new(1, [new(project, "Project")], [owner, receiver], [folder],
+            [new(project, owner.Id, "main", grants, [new(folder.Id, true)]),
+             new(project, receiver.Id, "secondary", [RelayCapabilities.ReceiveMessage], [])])));
+        var now = DateTimeOffset.UtcNow;
+        var database = new RelayDatabase(data);
+        var store = new SqliteWorkStore(database);
+        var adapter = new Adapter(new(session, "Retained", scope, "ready", NativeConversationId: Guid.NewGuid().ToString("D"),
+            Activity: new(session, "waiting_for_input", now)));
+        await using var work = new WorkService(store, adapter, () => []);
+        var app = new RelayApplication(policy, work, adapter, null!);
+        WorkRequest Request() => new(Guid.NewGuid(), "fixture", "message", "Fixture", SessionId: session, Scope: scope);
+        var pending = new WorkRecord(Request(), "awaiting_approval", now, now, ApprovalWaitingSince: now);
+        await store.SaveAsync(pending, token);
+        var approvalError = await Refusal(() => app.ControlSessionAsync(caller, session, "start", token));
+        Check(approvalError.Code == "session_awaiting_approval" &&
+            approvalError.Blockers is [{ Code: "approval_pending", RequestId: { } blocked }] && blocked == pending.Request.Id,
+            "pending approval has a specific condition");
+        var wire = JsonSerializer.SerializeToElement(McpErrors.Result(approvalError), RelayJson.Options);
+        Check(wire.GetProperty("structuredContent").GetProperty("error").GetProperty("blockers")[0].GetProperty("requestId").GetGuid() == pending.Request.Id,
+            "MCP error retains request identity");
+        Check(await app.SessionAsync(caller, session, token) is { Activity.State: "waiting_for_input", Admission.State: "blocked" },
+            "terminal activity and admission are independent");
+
+        await store.SaveAsync(pending with { State = "approval_expired", ApprovalExpiredAt = now.AddSeconds(1) }, token);
+        var expiryError = await Refusal(() => app.ControlSessionAsync(caller, session, "start", token));
+        Check(expiryError.Blockers is [{ Code: "approval_expired" }], "expiry differs from pending approval");
+        Check((await app.ControlSessionAsync(caller, session, "reopen", token)).Admission?.State == "ready",
+            "verified expiry reopens and reports readiness");
+        Check((await store.FindAsync(pending.Request.Id, token))?.State == "approval_expired", "expiry history survived");
+
+        var stop = new WorkRecord(Request(), "failed", now, now, ApprovalStopRequestedAt: now, SessionClosedAt: now);
+        await store.SaveAsync(stop, token);
+        var sessions = new SqliteDocuments<RelaySession>(database, "sessions");
+        var profile = new WslProfile("fixture", "Fixture", "test", "test", "/fixture", "codex", []);
+        await sessions.SaveAsync(session, new(session, "Retained", profile.Id, profile, profile.Root, "closed", now, now,
+            RetiredForCancellationId: stop.Request.Id), token);
+        adapter.Snapshot = adapter.Snapshot with { State = "closed" };
+        var stopError = await Refusal(() => app.ControlSessionAsync(caller, session, "start", token));
+        Check(stopError.Blockers is [{ Code: "stop_unconfirmed", RequestId: { } stopped }] && stopped == stop.Request.Id,
+            "unconfirmed closure identifies its own request");
+        Check((await app.ControlSessionAsync(caller, session, "reopen", token)).Admission?.State == "ready",
+            "verified closure resumes the same session");
+        adapter.Snapshot = adapter.Snapshot with { State = "closed" };
+        Check((await app.SessionAsync(caller, session, token)).Admission?.State == "blocked", "a closed retained session cannot accept work");
+        Check((await app.ControlSessionAsync(caller, session, "reopen", token)).Admission?.State == "ready", "explicitly reopen a retained session");
+
+        var delivery = new WorkRecord(Request(), "running", now, now);
+        await store.SaveAsync(delivery, token);
+        Check(await store.BeginNativeAttemptAsync(delivery.Request.Id, 1, token, new("generation", "distro", "folder")),
+            "a receipt target is retained before input");
+        await store.RecoverAsync(token);
+        var before = (await store.FindAsync(delivery.Request.Id, token))!;
+        Check(before.State == "unknown" && DeliveryProgress.From(before)?.State == "unconfirmed", "interrupted input stays uncertain");
+        var receipt = new NativeDeliveryReceipt(delivery.Request.Id, session, 1, "generation", adapter.Snapshot.NativeConversationId,
+            now.AddSeconds(2), "terminal_input");
+        Check((await Refusal(() => store.RecordDeliveryAsync(delivery.Request.Id, receipt with { NativeGeneration = "foreign" }, token))).Code ==
+            "delivery_receipt_mismatch", "unmatched receipt is refused");
+        Check(await store.RecordDeliveryAsync(delivery.Request.Id, receipt, token), "late receipt persisted");
+        Check(!await store.RecordDeliveryAsync(delivery.Request.Id, receipt, token), "the same receipt is idempotent");
+        var after = (await new SqliteWorkStore(new RelayDatabase(data)).FindAsync(delivery.Request.Id, token))!;
+        Check(after.State == "unknown" && DeliveryProgress.From(after) is { State: "delivered", AgentAcknowledged: false },
+            "mechanical receipt does not fabricate an agent reply");
+        Console.WriteLine("SESSION_ADMISSION_DELIVERY=PASS (pending, expired, unconfirmed stop, retained closure, interrupted delivery, late receipt)");
+    }
+
+    private static void Check(bool condition, string requirement)
+    {
+        if (!condition) throw new InvalidOperationException(requirement);
+    }
+
+    private static async Task<RelayException> Refusal(Func<Task> action)
+    {
+        try { await action(); }
+        catch (RelayException error) { return error; }
+        throw new InvalidOperationException("Expected a refusal.");
+    }
+
+    private sealed record Configuration(ProjectConfiguration Value) : IProjectConfigurationStore
+    {
+        public ProjectConfiguration Load() => Value;
+    }
+
+    private sealed class Adapter(SessionSnapshot initial) : IRelaySessions, IWorkExecutor
+    {
+        public SessionSnapshot Snapshot { get; set; } = initial;
+        public Task<SessionSnapshot> GetAsync(Guid id, CancellationToken token) => Task.FromResult(Snapshot);
+        public Task<SessionSnapshot> InspectAsync(Guid id, CancellationToken token) => GetAsync(id, token);
+        public Task<SessionSnapshot> ReopenPinnedAsync(Guid id, CancellationToken token) => ControlAsync(id, "reopen", token);
+        public Task<bool> VerifyDormantApprovalAsync(WorkRequest request, CancellationToken token) => Task.FromResult(true);
+        public Task VerifyClosedApprovalAsync(WorkRequest request, CancellationToken token) => Task.CompletedTask;
+        public Task<SessionSnapshot> ControlAsync(Guid id, string action, CancellationToken token)
+        {
+            Snapshot = Snapshot with { State = "ready" };
+            return Task.FromResult(Snapshot);
+        }
+        public Task<SessionSnapshot> OpenAsync(SessionDefinition definition, CancellationToken token) => throw new NotSupportedException();
+        public Task<ReadPage<SessionSnapshot>> ListAsync(ReadQuery query, Guid ownerId, CancellationToken token) => throw new NotSupportedException();
+        public Task<IReadOnlyList<string>> RefreshMessagesAsync(Guid projectId, Guid recipientId, Guid? sessionId, CancellationToken token) => throw new NotSupportedException();
+        public Task<WorkResult> ExecuteAsync(WorkRequest request, CancellationToken token) => throw new NotSupportedException();
+    }
+}

@@ -61,6 +61,7 @@ if (args.Length == 3 && args[0] == "monitor-pending-actions") { await UiRenderSc
 if (args.Length == 3 && args[0] == "monitor-usability") { await UiRenderScenarios.Usability(Path.GetFullPath(args[1]),Path.GetFullPath(args[2])); Console.WriteLine("NATIVE_USABILITY=PASS"); return; }
 if (args.Length == 2 && args[0] == "startup-contracts") { StartupTransferScenarios.Run(Path.GetFullPath(args[1])); return; }
 if (args.Length == 2 && args[0] == "session-workspaces") { await SessionWorkspaceScenarios.Run(Path.GetFullPath(args[1])); return; }
+if (args.Length == 2 && args[0] == "session-admission-delivery") { await SessionAdmissionScenarios.Run(Path.GetFullPath(args[1])); return; }
 var data = Path.GetFullPath(args.Single());
 DateDisplayScenarios.Run();
 await ProcessScenarios.RunAsync();

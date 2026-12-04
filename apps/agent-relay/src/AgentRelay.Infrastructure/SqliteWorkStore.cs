@@ -260,6 +260,18 @@ public sealed class SqliteWorkStore(RelayDatabase database) : IWorkStore
         return await command.ExecuteScalarAsync(token) is not null;
     }
 
+    public async Task<IReadOnlyList<WorkRecord>> SessionOutstandingAsync(Guid id, CancellationToken token)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT payload FROM work WHERE ({ActiveState} OR {DeferredState} OR {ReplyObservationState}) AND json_extract(payload,'$.request.sessionId')=$id ORDER BY rowid";
+        command.Parameters.AddWithValue("$id", id.ToString("D"));
+        using var reader = await command.ExecuteReaderAsync(token);
+        var records = new List<WorkRecord>();
+        while (await reader.ReadAsync(token)) records.Add(RelayJson.Deserialize<WorkRecord>(reader.GetString(0)));
+        return records;
+    }
+
     public async Task<IReadOnlyList<WorkRecord>> DueRetriesAsync(DateTimeOffset now, CancellationToken token)
     {
         using var connection = database.Open();
@@ -365,7 +377,7 @@ public sealed class SqliteWorkStore(RelayDatabase database) : IWorkStore
                 record.Administration?.Disposition is "disabled" or "deleted" ||
                 number != (record.NativeAttempts?.Length ?? 0) + 1) return null;
             var now = DateTimeOffset.UtcNow;
-            return new(record with { NativeAttempts = [.. record.NativeAttempts ?? [], new(number, now)], ReplyDispatch = dispatch },
+            return new(record with { NativeAttempts = [.. record.NativeAttempts ?? [], new(number, now, Target: dispatch)], ReplyDispatch = dispatch },
                 Event: "native_attempt_started", EventAt: now);
         }, token);
 
@@ -399,6 +411,28 @@ public sealed class SqliteWorkStore(RelayDatabase database) : IWorkStore
         }, token);
         return parked;
     }
+
+    internal Task<bool> RecordDeliveryAsync(Guid id, NativeDeliveryReceipt receipt, CancellationToken token) =>
+        WriteTransitionAsync(id, record =>
+        {
+            if (record?.NativeAttempts is not { } attempts || receipt.Attempt <= 0 || receipt.Attempt > attempts.Length)
+                return null;
+            var index = receipt.Attempt - 1;
+            var attempt = attempts[index];
+            if (receipt.RequestId != id || receipt.SessionId != record.Request.SessionId || attempt.Number != receipt.Attempt ||
+                attempt.Target is not { } target || target.NativeGeneration != receipt.NativeGeneration ||
+                receipt.Source != "terminal_input" || receipt.DeliveredAt == default)
+                throw new RelayException("delivery_receipt_mismatch", "The receipt does not match the retained request, session and runtime.", false);
+            if (attempt.Delivery is { } retained)
+            {
+                if (retained != receipt)
+                    throw new RelayException("delivery_receipt_conflict", "This native attempt has a different retained receipt.", false);
+                return null;
+            }
+            var updated = (NativeAttempt[])attempts.Clone();
+            updated[index] = attempt with { Delivery = receipt };
+            return new(record with { NativeAttempts = updated }, Event: "native_delivery_confirmed", EventAt: receipt.DeliveredAt);
+        }, token);
 
     internal Task<bool> MarkAwaitingReplyAsync(Guid id, CancellationToken token) =>
         WriteAsync(id, record => record is { State: "running", ReplyDispatch: not null }

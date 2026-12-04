@@ -42,7 +42,7 @@ public sealed class RelayPipeClient(string dataDirectory, Guid? connectionId = n
             {
                 var failure = error.Deserialize<RelayFailure>(RelayJson.Options)
                     ?? throw new JsonException("The host returned no failure envelope.");
-                throw new RelayException(failure.Code, failure.Message, failure.EffectsPossible);
+                throw new RelayException(failure.Code, failure.Message, failure.EffectsPossible) { Blockers = failure.Blockers };
             }
             return response;
         }

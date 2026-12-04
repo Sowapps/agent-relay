@@ -127,6 +127,12 @@ public static class McpToolCatalog
         Register("send_session_message", "Continue a participant session. Optional after_request_id links continuation; only blocking reaction exit code 2 rejects it.",
             new { session_id = Id(), text = Text(8000), request_id = Id(), task_id = Id(), after_request_id = Id() },
             ["session_id", "text"], a => SendMessage(a) with { AfterRequestId = a.Id("after_request_id") }, false, revision: 2),
+        Register("send_session_message", "Continue a participant session. Optionally wait for a durable terminal delivery receipt (default 10 seconds when enabled). Retain request_id.",
+            new { session_id = Id(), text = Text(8000), request_id = Id(), task_id = Id(), after_request_id = Id(),
+                wait_for_delivery = Flag(), delivery_wait_seconds = new { type = "integer", minimum = 0, maximum = 60 } },
+            ["session_id", "text"], a => SendMessage(a) with { AfterRequestId = a.Id("after_request_id"),
+                DeliveryWaitSeconds = a.Value.TryGetProperty("delivery_wait_seconds", out var seconds) ? seconds.GetInt32() :
+                    a.Value.TryGetProperty("wait_for_delivery", out var wait) && wait.GetBoolean() ? 10 : null }, false, revision: 3),
         Tool("send_agent_message", "Compatibility alias for sending in an explicit authorized session.",
             SendMessage, Message(), "session_id", "text"),
         Tool("interrupt_session", "Request interruption in this owned session. Effects may remain unknown; inspect before any new attempt.",

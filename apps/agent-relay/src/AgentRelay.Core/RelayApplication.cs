@@ -8,7 +8,7 @@ public sealed record SessionDefinition(Guid Id, string Name, OperationScope Scop
     RelayWorkspace Workspace, bool AllowLocalWork, RelayWorkspace[]? AdditionalWorkspaces = null);
 public sealed record SessionSnapshot(Guid Id, string Name, OperationScope Scope, string State, string? NativeConversationId = null,
     string? Diagnostic = null, bool WorkActive = false, SessionRuntimeObservation? Runtime = null, SessionActivityObservation? Activity = null,
-    SessionWorkspaceView? WorkspaceConfiguration = null);
+    SessionWorkspaceView? WorkspaceConfiguration = null, SessionAdmissionState? Admission = null, bool ReplacementRequired = false);
 public sealed record SessionActivityObservation(Guid SessionId, string State, DateTimeOffset ObservedAt, Guid? RequestId = null);
 public sealed record ReadQuery(Guid ProjectId, Guid? EndpointId = null, Guid? SessionId = null, Guid? TaskId = null,
     string? Kind = null, string? State = null, string? Search = null, DateTimeOffset? Since = null, DateTimeOffset? Until = null,
@@ -113,7 +113,8 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
             throw new RelayException("invalid_session", "A stable session identifier and readable name are required.");
         await work.DemandSessionResolvedAsync(sessionId, token, scope);
         var additional = additionalWorkspaces is null ? null : policy.SessionWorkspaces(caller, scope, additionalWorkspaces);
-        return await sessions.OpenAsync(new(sessionId, SessionNames.Normalize(name), scope, endpoint, workspace, localWork, additional), token);
+        return await WithAdmissionAsync(caller,
+            await sessions.OpenAsync(new(sessionId, SessionNames.Normalize(name), scope, endpoint, workspace, localWork, additional), token), token);
     }
 
     public async Task<SessionSnapshot> SessionAsync(CallerIdentity caller, Guid id, CancellationToken token)
@@ -123,7 +124,8 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
         using var policySnapshot = policy.Pin();
         var session = await sessions.GetAsync(id, token);
         policy.Demand(caller, session.Scope.ProjectId, RelayCapabilities.ReadHistory);
-        return policy.Configuration().Projects.Single(project => project.Id == session.Scope.ProjectId).Enabled ? await sessions.InspectAsync(session.Id, token) : session;
+        return policy.Configuration().Projects.Single(project => project.Id == session.Scope.ProjectId).Enabled
+            ? await InspectAdmissionAsync(caller, session, token) : await WithAdmissionAsync(caller, session, token);
     }
 
     public async Task<ReadPage<SessionSnapshot>> SessionsAsync(CallerIdentity caller, ReadQuery query, CancellationToken token)
@@ -162,14 +164,14 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
                 await sessions.VerifyClosedApprovalAsync(closed.Request, token);
                 if (!await work.RecordApprovalClosureReleaseAsync(closed.Request.Id, token))
                     throw new RelayException("session_closure_changed", "The retained closure changed. Inspect the original session and request before retrying.", false);
-                return await sessions.ReopenPinnedAsync(id, token);
+                return await WithAdmissionAsync(caller, await sessions.ReopenPinnedAsync(id, token), token);
             }
             if (approvals is [{ State: "approval_expired", SessionClosedAt: null } expired] &&
                 await sessions.VerifyDormantApprovalAsync(expired.Request, token))
             {
                 await work.RecordDormantApprovalAsync(expired.Request.Id, token);
                 await work.DemandSessionResolvedAsync(id, token);
-                return await sessions.ReopenPinnedAsync(id, token);
+                return await WithAdmissionAsync(caller, await sessions.ReopenPinnedAsync(id, token), token);
             }
         }
         if (action is "start" or "reopen") await work.DemandSessionResolvedAsync(id, token);
@@ -223,7 +225,7 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
         }
         var result = await sessions.ControlAsync(session.Id, action, token);
         if (action == "interrupt") await work.InterruptSessionAsync(id, token);
-        return result;
+        return await WithAdmissionAsync(caller, result, token);
     }
 
     public async Task<WorkRecord> MessageAsync(CallerIdentity caller, Guid sessionId, Guid requestId, string text, Guid? taskId, CancellationToken token,
@@ -297,7 +299,8 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
             }
             catch (RelayException error) when (error.Code == "busy") { return result with { ReadRecoveryError = error.Code }; }
         }
-        return result.State == "unknown" ? await ReconcileRetainedResultAsync(result, token) : result;
+        return result.State == "unknown" || result.HasMissingDeliveryReceipt
+            ? await ReconcileRetainedResultAsync(result, token) : result;
     }
 
     private async Task<WorkRecord> ReconcileRetainedResultAsync(WorkRecord result, CancellationToken token)

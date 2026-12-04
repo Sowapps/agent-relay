@@ -83,7 +83,8 @@ public sealed class ScopedSessions(SessionService sessions, AgentControl agents,
 
     private async Task<SessionSnapshot> SnapshotAsync(RelaySession record, CancellationToken token) =>
         new(record.Id, record.Name, record.Definition!.Scope, record.State, Diagnostic: record.Diagnostic, WorkActive: active(record.Id),
-            WorkspaceConfiguration: SupportsWorkspaces(record) ? (await sessions.Workspaces.ReadAsync(record.Definition!, token)).View : null);
+            WorkspaceConfiguration: SupportsWorkspaces(record) ? (await sessions.Workspaces.ReadAsync(record.Definition!, token)).View : null,
+            ReplacementRequired: record.RetiredForCancellationId is not null);
 
     private async Task<ReadPage<SessionSnapshot>> SnapshotsAsync(ReadPage<RelaySession> page, CancellationToken token)
     {

@@ -434,7 +434,16 @@ def submit(root, client, request):
     # Exclusive intent precedes terminal input. A missing proof never authorizes another send.
     dispatch.record_intent(request, prompt)
     submit_prompt(root, client, identifier, prompt, current['paneId'])
-    return {'submitted': True}, (request, dispatch, turn)
+    binding = context(root, client)
+    generation = (current['nativeRuntime'] or {}).get('generation')
+    delivery = None
+    if binding.get('sessionId') and generation and request.get('scope'):
+        live = tmux(root, 'display-message', '-p', '-t', current['paneId'], '#{pane_pid}', check=False).stdout.strip()
+        observed = process_stamp(int(live)) if live.isdecimal() else None
+        if not observed or observed['generation'] != generation:
+            raise NativeFailure('delivery_unconfirmed', 'The target runtime changed at terminal handoff. Inspect the original request.', True)
+        delivery = dispatch.record_delivery(binding['sessionId'], generation, current.get('nativeConversationId'))
+    return {'submitted': True, 'delivery': delivery}, (request, dispatch, turn)
 
 
 def observe(root, client, identifier, attempt):

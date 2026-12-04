@@ -51,6 +51,10 @@ The designated principal agent can recover any request in its own project, inclu
 
 ## Cancellation follow-up and observed activity
 
+Session admission reports the retained blockers independently of native activity and request status. The caller can identify the evidence, its source and the next authorized action. Recovery preserves the original session and history when the adapter can verify its identity. An explicit replacement remains possible when original context cannot be verified.
+
+Registration, mechanical terminal delivery and the correlated agent reply are separate observations. A delivery receipt belongs to a request, session, attempt and native generation. An optional bounded wait can end while the original request remains observable. An uncertain transfer of terminal input cannot authorize a replay. See evidence `2026-12-04-session-recovery-and-delivery`.
+
 Cancellation of a session message can retain an optional instruction. Relay delivers it once, in the same session, after verifying the original request stopped and the session is available. The follow-up remains traceable through its own result. Repeating the cancellation must not resend it. Relay exposes the request state separately from time-stamped observed session activity, associating the two when queried for a specific request. Unverified activity remains unknown (evidence `2026-11-27-cancellation-follow-up-and-activity`).
 
 ## Human control

@@ -2,8 +2,10 @@
 
 import json
 import os
+from datetime import datetime, timezone
 
 from native_errors import NativeFailure
+from relay_files import commit
 
 
 class NativeDispatch:
@@ -22,6 +24,24 @@ class NativeDispatch:
 
     def proof(self, attempt):
         return self.history / f'{attempt}.retry.json'
+
+    def delivery_path(self):
+        return self.history / f'{self.attempt}.delivery.json'
+
+    def record_delivery(self, session, generation, conversation):
+        path = self.delivery_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        receipt = {'requestId': self.identifier, 'sessionId': session, 'attempt': self.attempt,
+                   'nativeGeneration': generation, 'nativeConversationId': conversation,
+                   'deliveredAt': datetime.now(timezone.utc).isoformat(), 'source': 'terminal_input'}
+        commit(path, receipt)
+        return receipt
+
+    def delivery(self):
+        try:
+            return json.loads(self.delivery_path().read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return None
 
     def demand_unused(self):
         if self.marker(self.attempt).exists():

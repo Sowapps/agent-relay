@@ -45,7 +45,8 @@ def dispatch_for(data, scope, native, distribution, allow_work=True):
 def idle_restart_scenario(root):
     from approval_stop import pane
     from idle_restart import receipt, stop_at_idle
-    from native_clients import start, tmux
+    from native_clients import start, submit, tmux
+    from native_dispatch import NativeDispatch
     from native_errors import NativeFailure
     from relay_files import commit, context
     profile = root / 'codex'
@@ -101,6 +102,25 @@ def idle_restart_scenario(root):
     assert pane(root, 'codex')[1] != generation
     assert pane(root, 'independent') is not None
     print('NATIVE_IDLE_RESTART=PASS (work and generation guards, retained stop, pinned reopen, independent terminal)')
+    data = profile / 'data'
+    commit(data / 'auth-state.json', {'authenticated': True, 'checkedAt': time.time(), 'credentialStamp': 0})
+    identifier = str(uuid.uuid4())
+    current_generation = pane(root, 'codex')[1]
+    request = {'id': identifier, 'text': 'Isolated terminal input fixture', 'allowLocalWork': True,
+               'scope': context(root, 'codex'), 'expectedNativeGeneration': current_generation,
+               'expectedWorkspaces': {'revision': 1, 'roots': []}}
+    result, _ = submit(root, 'codex', request)
+    receipt = NativeDispatch(data, identifier).delivery()
+    assert result['submitted'] and result['delivery'] == receipt
+    assert receipt['requestId'] == identifier and receipt['nativeGeneration'] == current_generation
+    assert receipt['nativeConversationId'] == conversation and receipt['attempt'] == 1
+    try:
+        submit(root, 'codex', request)
+    except NativeFailure as error:
+        assert error.code == 'reply_unconfirmed'
+    else:
+        raise AssertionError('The retained delivery was submitted twice')
+    print('NATIVE_DELIVERY_RECEIPT=PASS (retained terminal receipt, original request and generation, no replay)')
 
 
 def exercise(base, adapter):

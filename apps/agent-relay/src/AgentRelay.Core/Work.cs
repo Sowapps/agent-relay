@@ -16,7 +16,12 @@ public sealed record WorkRecord(WorkRequest Request, string State, DateTimeOffse
     NativeAttempt[]? NativeAttempts = null, DateTimeOffset? TerminalEscapeSentAt = null,
     DateTimeOffset? ApprovalResumeVerifiedAt = null, NativeRetry? Retry = null, NativeReplyDispatch? ReplyDispatch = null,
     DateTimeOffset? ApprovalClosureReleasedAt = null, RequestAdministration? Administration = null,
-    string? ReadRecoveryError = null, CancellationFollowUp? FollowUp = null);
+    string? ReadRecoveryError = null, CancellationFollowUp? FollowUp = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasMissingDeliveryReceipt =>
+        NativeAttempts?.Any(attempt => attempt is { Target: not null, Delivery: null } && attempt.Dispatched != false) == true;
+}
 public sealed record CancellationFollowUp(Guid RequestId, Guid SenderId, string Text, string State = "pending", string? Diagnostic = null);
 
 public sealed record NativeRetry(DateTimeOffset DueAt, string NativeGeneration, string DistributionGeneration, string WorkspaceIdentity);
@@ -24,7 +29,11 @@ public sealed record NativeReplyDispatch(string NativeGeneration, string Distrib
 public sealed class WorkDeferredException : Exception { }
 
 public sealed record NativeAttempt(int Number, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt = null,
-    bool? Dispatched = null, string? ErrorCode = null, DateTimeOffset? RetryAt = null);
+    bool? Dispatched = null, string? ErrorCode = null, DateTimeOffset? RetryAt = null, NativeReplyDispatch? Target = null,
+    NativeDeliveryReceipt? Delivery = null);
+
+public sealed record NativeDeliveryReceipt(Guid RequestId, Guid SessionId, int Attempt, string NativeGeneration,
+    string? NativeConversationId, DateTimeOffset DeliveredAt, string Source);
 
 public static class ApprovalExpiry
 {
@@ -80,6 +89,8 @@ public interface IWorkStore
     Task RecordDormantApprovalAsync(Guid id, CancellationToken token) => Task.CompletedTask;
     Task<bool> RecordApprovalClosureReleaseAsync(Guid id, CancellationToken token) => Task.FromResult(false);
     Task<bool> SessionHasDeferredWorkAsync(Guid id, CancellationToken token, bool includeReplies = false) => Task.FromResult(false);
+    Task<IReadOnlyList<WorkRecord>> SessionOutstandingAsync(Guid id, CancellationToken token) =>
+        Task.FromResult<IReadOnlyList<WorkRecord>>([]);
     Task<IReadOnlyList<WorkRecord>> DueRetriesAsync(DateTimeOffset now, CancellationToken token) => Task.FromResult<IReadOnlyList<WorkRecord>>([]);
     Task<bool> ClaimRetryAsync(Guid id, DateTimeOffset now, CancellationToken token) => Task.FromResult(false);
     Task<WorkRecord> ChangeRequestAsync(Guid id, Guid actor, RequestChange change, CancellationToken token) =>
@@ -174,7 +185,8 @@ public sealed class WorkService : IAsyncDisposable
                 {
                     await DemandSessionResolvedAsync(targetSession, token);
                     if (await store.SessionHasDeferredWorkAsync(targetSession, token, includeReplies: request.Kind == "message"))
-                        throw new RelayException("busy", "This session has a pending reply or scheduled retry.", false);
+                        throw new RelayException("busy", "This session has a pending reply or scheduled retry.", false)
+                        { Blockers = (await SessionBlockersAsync(targetSession, token)).ToArray() };
                 }
                 if (preparing.Values.Any(item => item.Key == key) || running.TryGetValue(key, out var active) && !active.IsCompleted)
                     throw new RelayException("busy", "This session already has an active operation.", false);
@@ -301,9 +313,48 @@ public sealed class WorkService : IAsyncDisposable
     internal async Task DemandSessionResolvedAsync(Guid sessionId, CancellationToken token, OperationScope? expectedScope = null)
     {
         var approvals = await RetainedApprovalsAsync(sessionId, token);
-        if (approvals.Any(item => expectedScope is null || item.Request.Scope is { } scope &&
-            (scope with { SenderId = item.Request.SessionOwnerId ?? scope.SenderId }) == expectedScope))
-            throw new RelayException("session_awaiting_approval", "A retained approval or unconfirmed stop belongs to this session. Resolve it before reusing the session.", false);
+        var blocking = approvals.Where(item => expectedScope is null || item.Request.Scope is { } scope &&
+            (scope with { SenderId = item.Request.SessionOwnerId ?? scope.SenderId }) == expectedScope).ToArray();
+        if (blocking.Length != 0)
+            throw new RelayException("session_awaiting_approval", "Resolve the retained session conditions before reusing it.", false)
+            { Blockers = ApprovalBlockers(sessionId, blocking).ToArray() };
+    }
+
+    internal async Task<IReadOnlyList<SessionBlocker>> SessionBlockersAsync(Guid id, CancellationToken token)
+    {
+        var approvals = await RetainedApprovalsAsync(id, token);
+        var outstanding = await store.SessionOutstandingAsync(id, token);
+        var blockers = ApprovalBlockers(id, approvals).ToList();
+        foreach (var record in outstanding.Where(item => !approvals.Any(approval => approval.Request.Id == item.Request.Id)))
+            blockers.Add(new(record.State == "unknown" ? "delivery_unconfirmed" : "session_work_outstanding", id, record.Request.Id,
+                "request_journal", record.UpdatedAt, "The session still has a retained request.", "A final result or a confirmed end to the native attempt.",
+                "get_result", RelayCapabilities.ReadHistory, "authorized project participant", record.State,
+                record.State == "unknown" ? "open_session" : null));
+        if (blockers.Count == 0 && IsSessionActive(id))
+            blockers.Add(new("session_busy", id, null, "relay_runtime", DateTimeOffset.UtcNow, "Session work is active.",
+                "Completion of the active work.", "get_session"));
+        return blockers;
+    }
+
+    private static IEnumerable<SessionBlocker> ApprovalBlockers(Guid id, IEnumerable<WorkRecord> records)
+    {
+        foreach (var record in records)
+        {
+            if (record.State == "awaiting_approval")
+                yield return new("approval_pending", id, record.Request.Id, "request_journal", record.ApprovalWaitingSince ?? record.UpdatedAt,
+                    "The request is waiting for approval.", "A decision on the current native prompt.",
+                    "read_session_terminal", RelayCapabilities.DecideApproval, "participant with approval authority", record.State);
+            if (record.State == "approval_expired")
+                yield return new("approval_expired", id, record.Request.Id, "request_journal", record.ApprovalExpiredAt ?? record.UpdatedAt,
+                    "The approval expired with native continuation unresolved.", "Proof that the original prompt or process no longer owns execution.",
+                    "reopen_session", RelayCapabilities.ManageSession, "session owner or explicitly mandated participant", record.State);
+            if (record.State is not ("awaiting_approval" or "approval_expired") || record.ApprovalStopRequestedAt is not null ||
+                record.CancellationRequestedAt is not null || record.SessionClosedAt is not null)
+                yield return new("stop_unconfirmed", id, record.Request.Id, "request_journal", record.SessionClosedAt ?? record.ApprovalStopRequestedAt ?? record.UpdatedAt,
+                    "A stop or closure lacks confirmation.", "Proof that the targeted native execution and its processes are gone.",
+                    record.SessionClosedAt is not null ? "reopen_session" : "close_session", RelayCapabilities.ManageSession,
+                    "session owner or explicitly mandated participant; targeted closure also supports project request management", record.State);
+        }
     }
 
     public async Task<WorkRecord> RequestCancellationAsync(Guid id, CancellationToken token, Guid? sender = null, string? text = null)

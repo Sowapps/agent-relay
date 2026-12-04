@@ -8,6 +8,7 @@ from relay_files import commit, messages, root_path, context, message_page, work
 import native_clients
 import approval_stop
 import idle_restart
+from native_dispatch import NativeDispatch
 import terminal_control
 from transfer_files import transfer
 from native_errors import envelope
@@ -61,6 +62,12 @@ def main():
         return native_clients.submit(root, profile, request)[0]
     if action == 'observe_message' and profile != 'command':
         return native_clients.observe(root, profile, str(uuid.UUID(request['id'])), request['nativeAttempt'])
+    if action == 'read_delivery' and profile != 'command':
+        attempt = request['nativeAttempt']
+        if type(attempt) is not int or not 1 <= attempt <= 3:
+            raise ValueError('Invalid native attempt')
+        identifier = str(uuid.UUID(request['id']))
+        return {'delivery': NativeDispatch(root / profile / 'data', identifier, attempt).delivery()}
     if action == 'command':
         if profile != 'command':
             raise PermissionError('Command execution is not available on agent-message profiles')

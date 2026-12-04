@@ -89,6 +89,7 @@ public sealed class ScopedWorkExecutor(RelayDatabase database, ProjectSettingsSt
         }
         if (result.TryGetProperty("submitted", out var submitted) && submitted.ValueKind == System.Text.Json.JsonValueKind.True)
         {
+            await ImportDeliveryAsync(request.Id, result, CancellationToken.None);
             await store.MarkAwaitingReplyAsync(request.Id, CancellationToken.None);
             throw new WorkDeferredException();
         }
@@ -116,6 +117,7 @@ public sealed class ScopedWorkExecutor(RelayDatabase database, ProjectSettingsSt
         try
         {
             var profile = await sessions.ResolveAsync(id, session.ProfileId, token, allowClosed: true);
+            await TryRecoverDeliveryAsync(work, profile, token);
             var response = await bridge.CallAsync(profile, "observe_message", new { work.Request.Id, NativeAttempt = attempt.Number },
                 token, TimeSpan.FromSeconds(5));
             if (response.TryGetProperty("messages", out _))
@@ -154,6 +156,17 @@ public sealed class ScopedWorkExecutor(RelayDatabase database, ProjectSettingsSt
         if (record.Request.Scope is null) return record;
         if (record.Request.Kind == "message")
         {
+            if (record.HasMissingDeliveryReceipt && record.Request.SessionId is { } id)
+            {
+                var retained = await context.RecordAsync(id, token);
+                if (ProjectPolicy.IsSessionRequest(record.Request, retained.Definition!))
+                {
+                    var profile = await sessions.ResolveAsync(id, retained.ProfileId, token, allowClosed: true);
+                    var deliveryError = await TryRecoverDeliveryAsync(record, profile, token);
+                    record = await store.FindAsync(record.Request.Id, token) ?? record;
+                    if (deliveryError is not null) record = record with { ReadRecoveryError = deliveryError };
+                }
+            }
             if (record.State == "unknown") record = await inbox.ReconcileRetainedReplyAsync(record, token);
             return WorkExecution.NeedsApprovalObservation(record) ? await ObserveApprovalTurnAsync(record, token) : record;
         }
@@ -165,6 +178,31 @@ public sealed class ScopedWorkExecutor(RelayDatabase database, ProjectSettingsSt
         var updated = record with { State = receipt.ExitCode is not (null or 0) ? "failed" : "completed", Result = receipt, Error = null, ErrorCode = null, UpdatedAt = DateTimeOffset.UtcNow };
         await store.SaveAsync(updated, token);
         return updated;
+    }
+
+    private async Task RecoverDeliveryAsync(WorkRecord work, WslProfile profile, CancellationToken token)
+    {
+        foreach (var attempt in work.NativeAttempts ?? [])
+        {
+            if (attempt is not { Target: not null, Delivery: null } || attempt.Dispatched == false) continue;
+            var response = await bridge.CallAsync(profile, "read_delivery", new { work.Request.Id, NativeAttempt = attempt.Number },
+                token, TimeSpan.FromSeconds(3));
+            await ImportDeliveryAsync(work.Request.Id, response, token);
+        }
+    }
+
+    private async Task<string?> TryRecoverDeliveryAsync(WorkRecord work, WslProfile profile, CancellationToken token)
+    {
+        try { await RecoverDeliveryAsync(work, profile, token); return null; }
+        catch (RelayException error) { return error.Code; }
+        catch (TimeoutException) { return "delivery_observation_timeout"; }
+        catch (IOException) { return "delivery_observation_unavailable"; }
+    }
+
+    private async Task ImportDeliveryAsync(Guid id, System.Text.Json.JsonElement response, CancellationToken token)
+    {
+        if (response.TryGetProperty("delivery", out var receipt) && receipt.ValueKind == System.Text.Json.JsonValueKind.Object)
+            await store.RecordDeliveryAsync(id, RelayJson.Deserialize<NativeDeliveryReceipt>(receipt.GetRawText()), token);
     }
 
     private async Task<WorkRecord> ObserveApprovalTurnAsync(WorkRecord work, CancellationToken token)

@@ -7,15 +7,16 @@ public sealed record ProjectAction(string Name, Guid? ProjectId = null, Guid? En
     string? Control = null, ReadQuery? Query = null, ArtifactTransfer? Transfer = null, Guid? TaskId = null, Guid? ActorId = null,
     string? State = null, string? ExpectedState = null, string? ApprovalRevision = null, ProjectAccessChange? Access = null,
     ProjectReactions? Reactions = null, Guid? AfterRequestId = null, RequestChange? RequestChange = null,
-    Guid[]? AdditionalWorkspaces = null, SessionWorkspaceChange? WorkspaceChange = null);
+    Guid[]? AdditionalWorkspaces = null, SessionWorkspaceChange? WorkspaceChange = null, int? DeliveryWaitSeconds = null);
 public sealed record ProjectReply(ProjectConfiguration? Configuration = null, SessionSnapshot? Session = null, WorkRecord? Operation = null,
     ReadPage<SessionSnapshot>? Sessions = null, ReadPage<WorkRecord>? Operations = null, ReadPage<InboxMessage>? Messages = null, HostReport? Host = null, ReadPage<WorkEvent>? Events = null, TransferPartial? Partial = null, RelayProject? Project = null,
     CancellationProgress? Cancellation = null, SessionTerminal? Terminal = null, TerminalSignalReceipt? TerminalSignal = null,
     ProjectAccessEntry? ProjectAccess = null, ApprovalProgress? Approval = null, ProjectReactions? Reactions = null,
-    ReactionTarget[]? ReactionTargets = null, ReactionRun[]? ReactionRuns = null, SessionActivityObservation? SessionActivity = null)
+    ReactionTarget[]? ReactionTargets = null, ReactionRun[]? ReactionRuns = null, SessionActivityObservation? SessionActivity = null,
+    DeliveryProgress? Delivery = null)
 {
     internal static ProjectReply WithCancellation(WorkRecord operation) => new(Operation: operation,
-        Cancellation: CancellationProgress.From(operation), Approval: ApprovalProgress.From(operation));
+        Cancellation: CancellationProgress.From(operation), Approval: ApprovalProgress.From(operation), Delivery: DeliveryProgress.From(operation));
 }
 
 public sealed record ReactionTarget(Guid ActorId, string Actor, Guid EndpointId, string Destination, string Environment,
@@ -262,7 +263,7 @@ public sealed class ProjectCoordinator : IAsyncDisposable
                 throw new RelayException("reaction_pending", "The source message has no final result yet.", false);
             await reactions.DemandContinuationAsync(target, after, token);
         }
-        return action.Name switch
+        try { return action.Name switch
         {
             "configuration" => new(Configuration: Application.Discover(caller)),
             "get_project_access" => new(ProjectAccess: Application.ReadProjectAccess(caller, Required(action.ProjectId, "projectId"), Required(action.EndpointId, "endpointId"))),
@@ -279,7 +280,7 @@ public sealed class ProjectCoordinator : IAsyncDisposable
             "read_session_terminal" => new(Terminal: await Application.ReadSessionTerminalAsync(caller, Required(action.SessionId, "sessionId"), token)),
             "signal_session_terminal" => new(TerminalSignal: await Application.SignalSessionTerminalAsync(caller,
                 Required(action.SessionId, "sessionId"), action.Control ?? "", action.ApprovalRevision, token)),
-            "send_message" => new(Operation: await Application.MessageAsync(caller, Required(action.SessionId, "sessionId"), identifier, action.Text ?? "", action.TaskId, token)),
+            "send_message" => await SendWithDeliveryAsync(caller, action, Required(action.SessionId, "sessionId"), identifier, token),
             "execute_command" => new(Operation: await Application.CommandAsync(caller, Required(action.ProjectId, "projectId"), Required(action.EndpointId, "endpointId"), Required(action.WorkspaceId, "workspaceId"), action.CommandId ?? "", identifier, token)),
             "transfer_file" => new(Operation: await Application.TransferAsync(caller, Required(action.SessionId, "sessionId"), action.Transfer ?? throw new RelayException("invalid_request", "Source and destination artifacts are required."), identifier, token)),
             "get_result" or "cancel_operation" => await DescribeOperationAsync(caller, action, Required(action.RequestId, "requestId"), token),
@@ -292,7 +293,35 @@ public sealed class ProjectCoordinator : IAsyncDisposable
             "list_events" => new(Events: await Application.EventsAsync(caller, action.Query ?? new(Required(action.ProjectId, "projectId")), token)),
             "read_inbox" => new(Messages: await Application.InboxAsync(caller, action.Query ?? new(Required(action.ProjectId, "projectId")), token)),
             _ => throw new RelayException("invalid_operation", "Unsupported project operation.")
-        };
+        }; }
+        catch (RelayException error) when (action.SessionId is { } sessionId && sessionId != Guid.Empty)
+        {
+            throw await Application.SessionRefusalAsync(caller, sessionId, action.Name, error, token);
+        }
+    }
+
+    private async Task<ProjectReply> SendWithDeliveryAsync(CallerIdentity caller, ProjectAction action, Guid session, Guid request,
+        CancellationToken token)
+    {
+        if (action.DeliveryWaitSeconds is { } seconds && (seconds is < 0 or > 60 || action.RequestId is null || request == Guid.Empty))
+            throw new RelayException("invalid_request", "Delivery wait requires a stable request_id and a wait between 0 and 60 seconds.", false);
+        var work = await Application.MessageAsync(caller, session, request, action.Text ?? "", action.TaskId, token);
+        if (action.DeliveryWaitSeconds is not { } limit)
+            return new(Operation: work, Delivery: DeliveryProgress.From(work));
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        var duration = TimeSpan.FromSeconds(limit);
+        while (DeliveryProgress.From(work)?.State is not ("delivered" or "not_delivered"))
+        {
+            var remaining = duration - deadline.Elapsed;
+            if (remaining <= TimeSpan.Zero) break;
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(remaining.TotalMilliseconds, 150)), token);
+            work = await Work.ReadAsync(request, token);
+        }
+        var delivery = DeliveryProgress.From(work);
+        return new(Operation: work, Delivery: delivery! with
+        {
+            WaitOutcome = delivery!.State is "delivered" or "not_delivered" ? delivery.State : "timed_out"
+        });
     }
 
     private async Task<ProjectReply> DescribeOperationAsync(CallerIdentity caller, ProjectAction action, Guid request, CancellationToken token)
