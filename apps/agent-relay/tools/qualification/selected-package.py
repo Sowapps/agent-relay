@@ -97,8 +97,10 @@ def main():
                 discovery = tool('discover_operations')
                 operation = next(item for item in discovery['operations'] if item['id'] == 'list_projects')
                 def project_list():
-                    return tool('invoke_operation', dict(call_id=str(uuid.uuid4()), operation_id=operation['id'],
-                                revision=operation['revision'], arguments={}))
+                    # The operation envelope may add fields independently of the project configuration.
+                    reply = tool('invoke_operation', dict(call_id=str(uuid.uuid4()), operation_id=operation['id'],
+                                 revision=operation['revision'], arguments={}))
+                    return reply['configuration']
                 prior_projects = project_list()
                 leases = read(data / 'transport/instances' / (before['instanceId'].replace('-', '') + '.json'))
                 result['transportBefore'] = leases
