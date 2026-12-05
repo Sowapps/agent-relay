@@ -86,6 +86,14 @@ The application takes an exclusive offline ownership lock, or uses its authentic
 
 If another administrator changed configuration after request generation, regenerate/review rather than overwriting their additions. The example is for deliberate serialized administration, not a concurrent configuration transaction protocol. To add a second project, use a fresh request directory and rerun: the existing central configuration is merged again.
 
+### Grant native approval for one project
+
+Use the project and participant UUIDs returned by discovery. The designated principal needs `session.approval` on that project to decide a native prompt through MCP, in addition to management access on the session. Creating a principal or upgrading an installation does not add that grant.
+
+If another authorized participant has `project.access.manage`, use [the revision-checked access operations](mcp-tools.md#local-participants-and-project-access). The access administrator cannot edit their own grants. Otherwise the authorized host administrator uses the authenticated `configure_projects` CLI procedure above. Start with the current complete configuration, add `session.approval` to the intended membership only, and compare the proposal to the current data before applying it. Preserve all workspace and command grants, message targets, mandates and other memberships. If the host reports `busy`, wait for admitted work to finish and recheck the configuration.
+
+Verify from the participant's existing connection. `discover_operations` shows `session.approval` in the matching project membership. `read_session_terminal` should then show `canDecideApproval: true` for a recognized prompt on the selected session. The verification reads the invite without deciding or resubmitting the request. Each later decision uses that session's current approval revision.
+
 ### Register existing Git worktrees as project workspaces
 
 In the owned WSL repository, use `git worktree list --porcelain` to discover paths and `git worktree add -b <branch> <path>` when a new tree is needed. Use `git status --short` inside the target before moving or removing it. `git worktree move`, `lock`, `unlock` and `remove` are Git commands run directly in WSL with the operator's normal rights. Reserve a separate integration worktree for the designated integrator. Avoid concurrent operations that mutate shared Git metadata even when agents edit separate trees.

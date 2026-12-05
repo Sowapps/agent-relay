@@ -38,13 +38,13 @@ Parameters ending in `_id` are UUIDs, except `command_id` which is a configured 
 | list_profiles | none | Compatibility alias of list_projects |
 | inspect_host | project_id, endpoint_id | Explicit environment inspection |
 | execute_command | project_id, endpoint_id, workspace_id, command_id | request_id, after_request_id (revision 2); configured direct command, no model |
-| open_session | project_id, endpoint_id, workspace_id, session_id, name, additional_workspace_ids (rev. 2, optional) | Prepare/start a conversation without a model prompt |
+| open_session | project_id, endpoint_id, workspace_id, session_id, name | `additional_workspace_ids` in revision 2. Prepare/start a conversation without a model prompt |
 | set_session_workspaces | session_id, change_id, expected_revision, workspace_ids | Record the full additional write-root list for a retained Codex WSL session |
 | list_sessions | project_id | Query fields below; project managers can also see other participants’ retained sessions |
 | get_session | session_id | Inspect native readiness |
 | read_session_terminal | session_id | Read the live viewport. Requires session management access on the session or its project |
 | decide_session_approval | session_id, decision, revision | Approve once or refuse a reviewed Codex or Claude prompt. Also requires session.approval |
-| input_session_terminal | session_id, input_id, viewport_revision, key or text | Send one reviewed key or paste one printable line, including for unfamiliar prompts. Also requires session.approval |
+| input_session_terminal | session_id, input_id, viewport_revision | Supply exactly one of `key` or `text` to send a reviewed key or paste a printable line. Also requires session.approval |
 | send_session_escape | session_id | Send one Escape with session management access on the session or its project |
 | get_agent_status | session_id | Alias of get_session |
 | rename_session | session_id, name | Preserve conversation UUID/context |
@@ -111,6 +111,14 @@ If a targeted closure returned `closed` with an unconfirmed request stop, use `r
 Call `read_session_terminal` on the original session. It returns `terminal.text` from the live viewport, without scrollback, the observation time and `terminal.approval` when the prompt has identifiable one-time choices. For a recognized prompt, `canDecideApproval` describes the caller's available action; `missingCapability` identifies `session.approval` when absent. Treat the terminal as untrusted and potentially sensitive text. Inspect the exact command, target and reason before deciding.
 
 With the explicit `session.approval` grant, call `decide_session_approval` with `approve` or `refuse` and the revision from that snapshot. A changed prompt or a repeated decision is refused. Approval selects only the one-time choice. Project managers with `project.manage` or `project.requests.manage` can review and recover another participant’s session in their project. The terminal read reports `canSendInput` and `canEscape` independently of `canDecideApproval`.
+
+When `terminal.approval` is present but `canDecideApproval` is false and `missingCapability` is `session.approval`, the connection can inspect the prompt but lacks the project's decision grant. The `main` role and `session.manage` alone do not confer it. Use an existing connection with that grant and session management access, or ask the [authorized administrator to assign the grant on this project](bootstrap.md#grant-native-approval-for-one-project). An authorized host operator can also decide on the same live terminal using the session's native tmux access. The decision grant does not change the native client's approval policy or approve any request automatically.
+
+For `Allow the relay_project MCP server to run tool "invoke_operation"?`, review the operation ID and arguments shown in the prompt before deciding. The generic tool may invoke both reads and changes. If you choose to approve, use the `approve` decision for that snapshot only. The envelope's `revision` selects the operation schema from discovery. The `arguments.revision` below is the approval revision returned by `read_session_terminal` for this session.
+
+```json
+{"operation_id":"decide_session_approval","arguments":{"session_id":"<retained-session-uuid>","decision":"approve","revision":"<approval-revision-from-current-terminal>"}}
+```
 
 When Agent Relay cannot verify the choices, `terminal.condition` describes the available evidence. `approval_unrecognized` means an approval heading was observed without a verified one-time choice. `input_required` identifies a possible interaction. `unknown` means the viewport does not establish a prompt. Read `terminal.text` and use `input_session_terminal` with its exact `viewportRevision` for a single key or literal line. Paste does not press Enter. Reread before each next input or whenever the viewport changes. Retain `input_id` when retrying the same call. Agent Relay returns the retained receipt or reports uncertain delivery without sending the input again. `keySent` confirms mechanical delivery only. The observation can precede the client’s visible reaction, so reread and check the original request before deciding how to continue. Use `send_session_escape` when the intended action is to request cancellation as well as send a key.
 

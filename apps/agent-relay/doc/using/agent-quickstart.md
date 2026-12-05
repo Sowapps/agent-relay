@@ -5,6 +5,18 @@
 
 For a downloaded Windows ZIP, start with [portable installation](portable-release.md), resource `agent-relay://docs/portable-release`. Its executable/initialization route differs from the source checkout's SDK/Python launchers.
 
+## Find the right procedure
+
+| What you need | Where to start |
+| --- | --- |
+| Confirm the installed version, select the project, find your rights and get the operation revision | [First read](#first-read-choose-explicit-context), then [tool envelope and arguments](mcp-tools.md#fixed-tool-envelope) |
+| Open, reuse, recover or close a session | [Session lifecycle](#a-named-reusable-conversation) and [Sessions and MCP](sessions-and-mcp.md) |
+| Read a Codex or Claude prompt, handle `capability_denied`, or recover when the prompt is unfamiliar | [Inspect and answer a native approval](mcp-tools.md#inspect-and-answer-a-native-approval) |
+| Determine whether work was delivered, find a late reply, or recover an uncertain request | [Follow retained work](#follow-retained-work-reports-and-conversations) and [Cancel a retained approval](mcp-tools.md#cancel-a-retained-approval) |
+| Run a configured command or transfer a file or report | [Commands and files](#commands-and-files) |
+| Configure project rights, session mandates, or event reactions | [Project access](mcp-tools.md#local-participants-and-project-access), [administrator procedure](bootstrap.md#grant-native-approval-for-one-project) and [Project reactions](project-reactions.md) |
+| Add a project, start the relay, or diagnose an outdated MCP connection | [Bootstrap and administration](bootstrap.md) and [Connection versions and updates](mcp-tools.md#connection-versions-and-updates) |
+
 ## Before a relay/project exists
 
 For an unprepared machine, missing relay, project addition or helping a human configure the application, follow [Bootstrap and administration](bootstrap.md), also served as `agent-relay://docs/bootstrap`. It separates authorized local administration from ordinary MCP participant rights, provides an additive request example, and explains the exact UI paths. A scoped MCP connection alone cannot deploy a host, create a project or grant itself access.
@@ -37,7 +49,7 @@ Before submitting work, inspect the project's state and archiveRequested metadat
 
 1. Call `list_sessions` with the chosen `project_id` (optionally `endpoint_id`). Reuse an owned session only when its project, endpoint, workspace and purpose match your task. Preserve its UUID.
 2. If a new conversation is authorized, generate a UUID and call `open_session` with `project_id`, `endpoint_id`, `workspace_id`, `session_id` and `name`. It prepares a native conversation without a model prompt; it is not a text exchange.
-3. `get_session` explicitly inspects native readiness. Authentication required means the native client account needs login; do not call it a generic reconnect problem. An approval must be handled natively by the authorized operator.
+3. `get_session` inspects native readiness. An authentication requirement means the native client needs login. For a visible approval, use the [reviewed MCP decision or the native terminal](mcp-tools.md#inspect-and-answer-a-native-approval).
 4. Submit authorized work with `send_session_message`, supplying `session_id`, exact `text`, a generated `request_id` and optionally a stable `task_id` for related operations. Keep all returned identities.
 5. Follow `get_result` by `request_id` at reasonable intervals. `completed` confirms the retained outcome; `pending`/`running` are ongoing; `awaiting_approval` needs native attention; `failed` is a retained refusal/failure; `unknown` is uncertainty, never permission to replay.
 6. Send the next message using the same `session_id` to continue that conversation. `rename_session` changes only its readable name. A new session has a separate conversation. Independent sessions can run concurrently within configured limits; a busy refusal is not a queue. Shared workspace write rules still apply.
