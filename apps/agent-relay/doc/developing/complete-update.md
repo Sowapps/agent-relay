@@ -35,6 +35,12 @@ If the old authenticated handshake lacks process metadata, the existing `host_id
 
 ## Command and phases
 
+### Coordination with consuming projects
+
+An explicit operator order to deploy authorizes directing the affected project agents to pause new assignments for the update. Send the order as a directive with the version, proof of the operator's instruction (exact quote and source chat), a concrete deadline and the request to report work already admitted. Use the deadline specified by the operator. When none is given, allow two minutes for acknowledgement and preparation. Let admitted work finish.
+
+Start the guarded update once the qualified package is ready and the project reports the pause, or when the announced deadline expires. Silence or an administrative refusal from the project does not add a second operator approval. The update transaction closes admission and drains admitted work. Actual in-flight work, an unverified state or another technical refusal must follow the transaction's recovery procedure. Preserve the request and its evidence. Notify the project once the result and admission state are confirmed, including when a failed update has restored the prior version. Record the order, notice deadline, deployment receipt and observed outcome in the local point of reprise. See evidence `2026-12-05-deployment-notice-deadline`.
+
 After the exact archive is verified, use the existing complete_update.py entry with --data, --release-directory and --version. Its --action status, resume, rollback and diagnostic actions need no original archive after verified staging. Packaged launchers call that same adapter. Common registration/startup/UI integration and final archive qualification must be complete before deployment; source fixtures alone are not installed readiness.
 
 From a clean checkout with its stable version committed, one command prepares and deploys the source through existing owners:

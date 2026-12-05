@@ -20,6 +20,9 @@ Request GO directly, without a numbered question label. Numbered questions remai
 A GO applies only to its stated scope. Do not expand a POC into MVP development or apply configurations globally.
 (evidence `2026-10-28-work-starts-only-after-explicit-go`)
 
+An authorized stable deployment follows the [bounded coordination procedure](apps/agent-relay/doc/developing/complete-update.md#coordination-with-consuming-projects). Give consuming agents the operator's order as evidence, direct a temporary pause of new assignments, and start the guarded update at readiness or the announced deadline.
+(evidence `2026-12-05-deployment-notice-deadline`)
+
 Within an authorized workstream, use a dedicated `codex/<scope>` branch and commit/push completed changes without a separate permission request. For validation, merge it into the integration branch (currently `main`), push the merged state and deploy authorized changes that are not yet deployed. Preserve existing data and follow the normal checks; never force-push over unrelated work. This standing delivery authorization does not start a new workstream or authorize tags/releases.
 (evidence `2026-11-01-dedicated-branch-delivery`)
 
