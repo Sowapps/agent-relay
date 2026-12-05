@@ -15,9 +15,10 @@ internal static class SessionAdmissionScenarios
         var session = Guid.NewGuid();
         var caller = new CallerIdentity(owner.Id, [project]);
         var grants = new[] { RelayCapabilities.ReadHistory, RelayCapabilities.ManageSession, RelayCapabilities.SendMessage, RelayCapabilities.ReadFile };
-        var policy = new ProjectPolicy(new Configuration(new(1, [new(project, "Project")], [owner, receiver], [folder],
+        var configuration = new Configuration(new(1, [new(project, "Project")], [owner, receiver], [folder],
             [new(project, owner.Id, "main", grants, [new(folder.Id, true)]),
-             new(project, receiver.Id, "secondary", [RelayCapabilities.ReceiveMessage], [])])));
+             new(project, receiver.Id, "secondary", [RelayCapabilities.ReceiveMessage], [])]));
+        var policy = new ProjectPolicy(configuration);
         var now = DateTimeOffset.UtcNow;
         var database = new RelayDatabase(data);
         var store = new SqliteWorkStore(database);
@@ -37,6 +38,26 @@ internal static class SessionAdmissionScenarios
             "MCP error retains request identity");
         Check(await app.SessionAsync(caller, session, token) is { Activity.State: "waiting_for_input", Admission.State: "blocked" },
             "terminal activity and admission are independent");
+
+        var reader = new CallerIdentity(receiver.Id, [project]);
+        Check((await Refusal(() => app.SessionAsync(reader, session, token))).Code == "capability_denied", "no mandate grants no read");
+        var membership = configuration.Value.Memberships[1];
+        configuration.Value.Memberships[1] = membership with
+        {
+            SessionMandates = [new(session, owner.Id, [RelayCapabilities.ReadHistory])]
+        };
+        Check((await app.SessionAsync(reader, session, token)).Id == session, "read mandate permits exact session inspection");
+        Check((await app.SessionsAsync(reader, new(project, SessionId: session), token)).Items.Single().Id == session,
+            "read mandate permits the filtered session list");
+        Check((await Refusal(() => app.SessionsAsync(reader, new(project), token))).Code == "capability_denied", "cannot list the project");
+        Check((await Refusal(() => app.ResultsAsync(reader, new(project, SessionId: session), token))).Code == "capability_denied",
+            "a session read mandate cannot read request history");
+        Check((await Refusal(() => app.ControlSessionAsync(reader, session, "close", token))).Code == "capability_denied",
+            "a session read mandate cannot control the session");
+        Check((await Refusal(() => app.SessionAsync(new CallerIdentity(receiver.Id, []), session, token))).Code == "capability_denied",
+            "a mandate cannot widen the connection project scope");
+        configuration.Value.Memberships[1] = membership;
+        Check((await Refusal(() => app.SessionAsync(reader, session, token))).Code == "capability_denied", "removal revokes the read immediately");
 
         await store.SaveAsync(pending with { State = "approval_expired", ApprovalExpiredAt = now.AddSeconds(1) }, token);
         var expiryError = await Refusal(() => app.ControlSessionAsync(caller, session, "start", token));
@@ -111,7 +132,8 @@ internal static class SessionAdmissionScenarios
             return Task.FromResult(Snapshot);
         }
         public Task<SessionSnapshot> OpenAsync(SessionDefinition definition, CancellationToken token) => throw new NotSupportedException();
-        public Task<ReadPage<SessionSnapshot>> ListAsync(ReadQuery query, Guid ownerId, CancellationToken token) => throw new NotSupportedException();
+        public Task<ReadPage<SessionSnapshot>> ListAsync(ReadQuery query, Guid ownerId, CancellationToken token) =>
+            Task.FromResult(new ReadPage<SessionSnapshot>(query.SessionId == Snapshot.Id ? [Snapshot] : [], null, false));
         public Task<IReadOnlyList<string>> RefreshMessagesAsync(Guid projectId, Guid recipientId, Guid? sessionId, CancellationToken token) => throw new NotSupportedException();
         public Task<WorkResult> ExecuteAsync(WorkRequest request, CancellationToken token) => throw new NotSupportedException();
     }

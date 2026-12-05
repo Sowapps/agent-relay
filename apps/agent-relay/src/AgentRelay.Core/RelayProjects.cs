@@ -150,8 +150,16 @@ public sealed class ProjectPolicy(IProjectConfigurationStore configuration)
     }
 
     private static bool CanUseSession(ProjectMembership member, SessionSnapshot session, string capability) =>
-        session.Scope.SenderId == member.EndpointId || (member.SessionMandates ?? []).Any(item =>
-            item.SessionId == session.Id && item.OwnerId == session.Scope.SenderId && item.Capabilities.Contains(capability, StringComparer.Ordinal));
+        session.Scope.SenderId == member.EndpointId || HasSessionMandate(member, session, capability);
+
+    private static bool HasSessionMandate(ProjectMembership member, SessionSnapshot session, string capability) =>
+        (member.SessionMandates ?? []).Any(item => item.SessionId == session.Id && item.OwnerId == session.Scope.SenderId &&
+            item.Capabilities.Contains(capability, StringComparer.Ordinal));
+
+    public bool CanReadMandatedSession(CallerIdentity caller, SessionSnapshot session) =>
+        caller.ProjectIds.Contains(session.Scope.ProjectId) && Configuration().Memberships.Any(member =>
+            member.ProjectId == session.Scope.ProjectId && member.EndpointId == caller.EndpointId &&
+            HasSessionMandate(member, session, RelayCapabilities.ReadHistory));
 
     /// <summary>Check that the requester and delivery both refer to the same retained session context.</summary>
     public static bool IsSameSessionContext(OperationScope requested, OperationScope retained) =>

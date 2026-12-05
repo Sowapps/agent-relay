@@ -126,7 +126,7 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
         using var projectLease = Admission.Enter(retained.Scope.ProjectId);
         using var policySnapshot = policy.Pin();
         var session = await sessions.GetAsync(id, token);
-        if (!policy.CanManageProjectSessions(caller, session.Scope.ProjectId))
+        if (!policy.CanManageProjectSessions(caller, session.Scope.ProjectId) && !policy.CanReadMandatedSession(caller, session))
             DemandRequestRead(caller, session.Scope.ProjectId);
         return policy.Configuration().Projects.Single(project => project.Id == session.Scope.ProjectId).Enabled
             ? await InspectAdmissionAsync(caller, session, token) : await WithAdmissionAsync(caller, session, token);
@@ -137,7 +137,13 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
         using var policySnapshot = policy.Pin();
         if (policy.CanManageProjectSessions(caller, query.ProjectId))
             return await sessions.AllAsync(query, token);
-        DemandRequestRead(caller, query.ProjectId);
+        try { DemandRequestRead(caller, query.ProjectId); }
+        catch (RelayException error) when (error.Code == "capability_denied" && query.SessionId is not null)
+        {
+            // A read mandate can authorize the exact retained session without granting project history.
+            var session = await sessions.GetAsync(query.SessionId.Value, token);
+            if (session.Scope.ProjectId != query.ProjectId || !policy.CanReadMandatedSession(caller, session)) throw;
+        }
         return await sessions.ListAsync(query, caller.EndpointId, token);
     }
 
