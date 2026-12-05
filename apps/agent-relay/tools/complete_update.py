@@ -43,9 +43,11 @@ def invoke(updater, installation, data, action, candidate=None, failure=None, le
         request['failure'] = failure
     if legacy is not None:
         request['legacyHost'] = legacy
+    # Preparation inventories retained transports and stages verified bytes before closing admission.
+    timeout = 600 if action in ('prepare', 'prepare-initial') else 180
     result = subprocess.run(runtime_command(updater) + ['installation-update', '--data-dir', str(data)],
                             input=json.dumps(request), capture_output=True, text=True, encoding='utf-8',
-                            timeout=180, creationflags=subprocess.CREATE_NO_WINDOW)
+                            timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
     if result.returncode:
         try:
             error = json.loads(result.stderr)
