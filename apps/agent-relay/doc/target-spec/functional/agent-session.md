@@ -62,6 +62,8 @@ Cancellation of a session message can retain an optional instruction. Relay deli
 The operator can take over the WSL worker manually. Human tmux access is preserved. tmux is an acceptable first communication adapter; it is not a requirement for all endpoint technologies
 (evidence `2026-10-16-human-tmux-access-is-preserved`).
 
+The project manager can inspect an owned project session’s current terminal and identify the observed prompt or the limits of recognition. For verified Codex and Claude choices, the approval operation selects a one-time decision. Other interactions remain controllable through one reviewed terminal input at a time or the explicit Escape cancellation path. Each reviewed input targets the observed runtime and viewport, has a persistent identity, and exposes mechanical delivery separately from the terminal’s subsequent state. A changed viewport requires a fresh observation. An uncertain transfer leaves the original request consultable and cannot cause an automatic replay. Review and cancellation follow project or session management grants. Input that can authorize a native action requires the explicit approval grant (evidence `2026-12-05-terminal-recovery`).
+
 ## Execution capacity
 
 An authorized principal can name a session, continue it, open another and choose independent parallel work. Configured admission limits and workspace permissions remain authoritative; one conversation cannot silently accept overlapping tasks (evidence `2026-10-29-go-authorizes-v1-correction-plan`).

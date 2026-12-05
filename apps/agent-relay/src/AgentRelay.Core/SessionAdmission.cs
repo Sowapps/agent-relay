@@ -8,6 +8,8 @@ public sealed record SessionAdmissionState(string State, DateTimeOffset Observed
 
 public sealed partial class RelayApplication
 {
+    private const string SessionRecoveryActor = "session owner, mandated participant or authorized manager of this project";
+
     public async Task<RelayException> SessionRefusalAsync(CallerIdentity caller, Guid id, string operation, RelayException error,
         CancellationToken token)
     {
@@ -28,8 +30,13 @@ public sealed partial class RelayApplication
                     "authorized session manager", (string?)null),
                 "session_runtime_still_active" or "cancellation_unconfirmed" or "session_closure_changed" =>
                     ("Release of the original terminal and tracked processes.", "get_session", RelayCapabilities.ManageSession, "authorized session manager", "open_session"),
-                "session_awaiting_approval" => ("A decision or a verified release of the native prompt.", "read_session_terminal",
-                    RelayCapabilities.ManageSession, "session owner or explicitly mandated participant", "open_session"),
+                "session_awaiting_approval" or "session_input_required" => ("A decision or a verified release of the native prompt.", "read_session_terminal",
+                    RelayCapabilities.ManageSession, SessionRecoveryActor, "open_session"),
+                "terminal_changed" or "terminal_approval_changed" or "terminal_decision_recorded" or "terminal_signal_unconfirmed" =>
+                    ("The current terminal screen and the effect of any earlier input.", "read_session_terminal", RelayCapabilities.ManageSession,
+                        SessionRecoveryActor, "get_session"),
+                "terminal_unavailable" => ("A live terminal for the retained session.", "get_session", RelayCapabilities.ManageSession,
+                    SessionRecoveryActor, "reopen_session"),
                 "capability_denied" => ("An applicable grant or session mandate.", "get_project_access",
                     operation == "send_message" ? RelayCapabilities.SendMessage : RelayCapabilities.ManageSession,
                     "project access administrator", (string?)null),
@@ -75,13 +82,17 @@ public sealed partial class RelayApplication
                 "closed" => ("session_closed", "reopen_session", "A running, ready instance of the pinned conversation."),
                 "not_started" => ("session_not_started", "reopen_session", "The pinned conversation and a ready native runtime."),
                 "awaiting_approval" => ("native_approval_pending", "read_session_terminal", "A decision on the currently observed native prompt."),
+                "attention_required" => ("session_input_required", "read_session_terminal", "A reviewed user action or a fresh ready observation."),
                 "starting" => ("session_starting", "get_session", "The current native runtime and its MCP readiness marker."),
                 _ => ("session_readiness_unverified", "get_session", "A fresh verified native readiness observation.")
             };
-            blockers.Add(new(code, id, null, session.Activity is null || session.State == "closed" ? "relay_journal" : "native_runtime",
-                session.Activity?.ObservedAt ?? now, $"Observed session state: {session.State}.", proof, action,
+            var source = session.TerminalCondition is { Kind: not "unknown" } conditionEvidence ? conditionEvidence.Source :
+                session.Activity is null || session.State == "closed" ? "relay_journal" : "native_runtime";
+            blockers.Add(new(code, id, null, source,
+                session.Activity?.ObservedAt ?? now, session.TerminalCondition is { Kind: not "unknown" } condition
+                    ? condition.Summary : $"Observed session state: {session.State}.", proof, action,
                 action is "reopen_session" or "read_session_terminal" or "open_session" ? RelayCapabilities.ManageSession : null,
-                action is "reopen_session" or "read_session_terminal" ? "session owner or explicitly mandated participant" : null));
+                action is "reopen_session" or "read_session_terminal" ? SessionRecoveryActor : null));
         }
         bool uncertain = blockers.All(item => item.Code == "session_readiness_unverified");
         return session with { Admission = new(blockers.Count == 0 ? "ready" : uncertain ? "unverified" : "blocked", now, blockers.ToArray()) };

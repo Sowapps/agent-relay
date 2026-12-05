@@ -28,11 +28,25 @@ def root_path(value):
 def commit(path, value):
     path = Path(path)
     temporary = path.with_name(path.name + '.tmp-' + uuid.uuid4().hex)
-    with temporary.open('x', encoding='utf-8') as stream:
+    _write_new(temporary, value)
+    os.replace(temporary, path)
+    _sync_parent(path)
+
+
+def reserve(path, value):
+    """Persist a new intent without replacing an earlier one."""
+    _write_new(path, value)
+    _sync_parent(path)
+
+
+def _write_new(path, value):
+    with path.open('x', encoding='utf-8') as stream:
         json.dump(value, stream, ensure_ascii=False)
         stream.flush()
         os.fsync(stream.fileno())
-    os.replace(temporary, path)
+
+
+def _sync_parent(path):
     descriptor = os.open(path.parent, os.O_DIRECTORY)
     try:
         os.fsync(descriptor)

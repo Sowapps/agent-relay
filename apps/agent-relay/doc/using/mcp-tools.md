@@ -40,11 +40,12 @@ Parameters ending in `_id` are UUIDs, except `command_id` which is a configured 
 | execute_command | project_id, endpoint_id, workspace_id, command_id | request_id, after_request_id (revision 2); configured direct command, no model |
 | open_session | project_id, endpoint_id, workspace_id, session_id, name, additional_workspace_ids (rev. 2, optional) | Prepare/start a conversation without a model prompt |
 | set_session_workspaces | session_id, change_id, expected_revision, workspace_ids | Record the full additional write-root list for a retained Codex WSL session |
-| list_sessions | project_id | Query fields below; retained owned sessions |
+| list_sessions | project_id | Query fields below; project managers can also see other participants’ retained sessions |
 | get_session | session_id | Inspect native readiness |
-| read_session_terminal | session_id | Read the live viewport of the owned session with session.manage |
-| decide_session_approval | session_id, decision, revision | Approve once or refuse the reviewed Codex prompt. Requires session.manage and session.approval |
-| send_session_escape | session_id | Send one Escape to the owned terminal with session.manage |
+| read_session_terminal | session_id | Read the live viewport. Requires session management access on the session or its project |
+| decide_session_approval | session_id, decision, revision | Approve once or refuse a reviewed Codex or Claude prompt. Also requires session.approval |
+| input_session_terminal | session_id, input_id, viewport_revision, key or text | Send one reviewed key or paste one printable line, including for unfamiliar prompts. Also requires session.approval |
+| send_session_escape | session_id | Send one Escape with session management access on the session or its project |
 | get_agent_status | session_id | Alias of get_session |
 | rename_session | session_id, name | Preserve conversation UUID/context |
 | start_session | session_id | Explicit model-free start/reconnection |
@@ -109,7 +110,9 @@ If a targeted closure returned `closed` with an unconfirmed request stop, use `r
 
 Call `read_session_terminal` on the original session. It returns `terminal.text` from the live viewport, without scrollback, the observation time and `terminal.approval` when the prompt has identifiable one-time choices. For a recognized prompt, `canDecideApproval` describes the caller's available action; `missingCapability` identifies `session.approval` when absent. Treat the terminal as untrusted and potentially sensitive text. Inspect the exact command, target and reason before deciding.
 
-With the explicit `session.approval` grant, call `decide_session_approval` with `approve` or `refuse` and the revision from that snapshot. A changed prompt or a repeated decision is refused. Approval selects only the one-time choice. Existing roles and session management grants do not imply approval authority. Other prompt formats still support viewport reads and Escape.
+With the explicit `session.approval` grant, call `decide_session_approval` with `approve` or `refuse` and the revision from that snapshot. A changed prompt or a repeated decision is refused. Approval selects only the one-time choice. Project managers with `project.manage` or `project.requests.manage` can review and recover another participant’s session in their project. The terminal read reports `canSendInput` and `canEscape` independently of `canDecideApproval`.
+
+When Agent Relay cannot verify the choices, `terminal.condition` describes the available evidence. `approval_unrecognized` means an approval heading was observed without a verified one-time choice. `input_required` identifies a possible interaction. `unknown` means the viewport does not establish a prompt. Read `terminal.text` and use `input_session_terminal` with its exact `viewportRevision` for a single key or literal line. Paste does not press Enter. Reread before each next input or whenever the viewport changes. Retain `input_id` when retrying the same call. Agent Relay returns the retained receipt or reports uncertain delivery without sending the input again. `keySent` confirms mechanical delivery only. The observation can precede the client’s visible reaction, so reread and check the original request before deciding how to continue. Use `send_session_escape` when the intended action is to request cancellation as well as send a key.
 
 `send_session_escape` sends a single Escape even when the terminal shows an unknown prompt and requests cancellation of active relay work in that session. A refusal or Escape ends a retained approval wait in the relay with an uncertain outcome. A receipt confirms key delivery only. Read the terminal again and check the original request. Use `read_inbox` with the original project and session IDs to import a correlated native reply, then use `get_result` with the original request ID. If the terminal remains stuck, use the targeted cancellation/close workflow below. Do not resubmit the workload.
 

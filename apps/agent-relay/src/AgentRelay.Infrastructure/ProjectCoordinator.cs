@@ -7,7 +7,8 @@ public sealed record ProjectAction(string Name, Guid? ProjectId = null, Guid? En
     string? Control = null, ReadQuery? Query = null, ArtifactTransfer? Transfer = null, Guid? TaskId = null, Guid? ActorId = null,
     string? State = null, string? ExpectedState = null, string? ApprovalRevision = null, ProjectAccessChange? Access = null,
     ProjectReactions? Reactions = null, Guid? AfterRequestId = null, RequestChange? RequestChange = null,
-    Guid[]? AdditionalWorkspaces = null, SessionWorkspaceChange? WorkspaceChange = null, int? DeliveryWaitSeconds = null);
+    Guid[]? AdditionalWorkspaces = null, SessionWorkspaceChange? WorkspaceChange = null, int? DeliveryWaitSeconds = null,
+    TerminalInput? TerminalInput = null);
 public sealed record ProjectReply(ProjectConfiguration? Configuration = null, SessionSnapshot? Session = null, WorkRecord? Operation = null,
     ReadPage<SessionSnapshot>? Sessions = null, ReadPage<WorkRecord>? Operations = null, ReadPage<InboxMessage>? Messages = null, HostReport? Host = null, ReadPage<WorkEvent>? Events = null, TransferPartial? Partial = null, RelayProject? Project = null,
     CancellationProgress? Cancellation = null, SessionTerminal? Terminal = null, TerminalSignalReceipt? TerminalSignal = null,
@@ -280,6 +281,9 @@ public sealed class ProjectCoordinator : IAsyncDisposable
             "read_session_terminal" => new(Terminal: await Application.ReadSessionTerminalAsync(caller, Required(action.SessionId, "sessionId"), token)),
             "signal_session_terminal" => new(TerminalSignal: await Application.SignalSessionTerminalAsync(caller,
                 Required(action.SessionId, "sessionId"), action.Control ?? "", action.ApprovalRevision, token)),
+            "terminal_input" => new(TerminalSignal: await Application.InputSessionTerminalAsync(caller,
+                Required(action.SessionId, "sessionId"), action.TerminalInput ??
+                    throw new RelayException("invalid_request", "Expected reviewed terminal input.", false), token)),
             "send_message" => await SendWithDeliveryAsync(caller, action, Required(action.SessionId, "sessionId"), identifier, token),
             "execute_command" => new(Operation: await Application.CommandAsync(caller, Required(action.ProjectId, "projectId"), Required(action.EndpointId, "endpointId"), Required(action.WorkspaceId, "workspaceId"), action.CommandId ?? "", identifier, token)),
             "transfer_file" => new(Operation: await Application.TransferAsync(caller, Required(action.SessionId, "sessionId"), action.Transfer ?? throw new RelayException("invalid_request", "Source and destination artifacts are required."), identifier, token)),

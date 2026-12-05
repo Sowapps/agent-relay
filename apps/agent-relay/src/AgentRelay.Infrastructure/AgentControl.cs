@@ -7,7 +7,8 @@ namespace AgentRelay.Infrastructure;
 public sealed record AgentStatus(string ProfileId, string Client, string State, string Message, string Distribution,
     string User, string Workspace, bool ModelPromptSent = false, string? Details = null, string? NativeConversationId = null,
     RuntimeStamp? DistributionRuntime = null, RuntimeStamp? NativeRuntime = null, bool? NativePresent = null,
-    string Activity = "unknown", long? WorkspaceRevision = null, bool SupportsWorkspaceConfiguration = false);
+    string Activity = "unknown", long? WorkspaceRevision = null, bool SupportsWorkspaceConfiguration = false,
+    TerminalCondition? TerminalCondition = null);
 public sealed record ProfileContext(string Id, string Name, string Client, string Distribution, string User,
     string Workspace, bool AllowLocalWork, IReadOnlyList<CommandRule> Commands);
 
@@ -77,12 +78,14 @@ public sealed class AgentControl(SettingsStore settings, WslBridge bridge) : ISe
         var disconnected = native.TryGetProperty("authenticated", out var auth) && auth.ValueKind == JsonValueKind.False;
         var authUnknown = native.TryGetProperty("authenticationChecked", out var checkedAuth) && checkedAuth.ValueKind == JsonValueKind.True && auth.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null;
         var approval = native.TryGetProperty("awaitingApproval", out var required) && required.ValueKind == JsonValueKind.True;
+        var condition = native.TryGetProperty("terminalCondition", out var prompt) && prompt.ValueKind == JsonValueKind.Object
+            ? RelayJson.Deserialize<TerminalCondition>(prompt.GetRawText()) : null;
         var attention = new[] { "Do you trust", "Yes, I trust", "Sign in", "Log in", "Select the login", "Login expired", "Please run /login", "Not logged in", "Update now (runs", "Press enter to continue" }.Any(text => pane.Contains(text, StringComparison.OrdinalIgnoreCase));
         var result = !available ? Result(profile, "not_started", "The dedicated agent session is not running.") :
             disconnected ? Result(profile, "attention_required", "The native account is not connected. Reauthenticate that client before sending a model request.") :
             authUnknown ? Result(profile, "unknown", "Authentication could not be confirmed in this isolated relay environment; this does not prove the normal account login expired.") :
             approval ? Result(profile, "awaiting_approval", "The native task requires human approval; the relay never approves it automatically.") :
-            attention ? Result(profile, "attention_required", "The native agent requires attention in its dedicated terminal.", pane) :
+            attention || condition?.Kind == "input_required" ? Result(profile, "attention_required", "The native agent requires attention in its dedicated terminal.") :
             !initialized ? Result(profile, "starting", "The agent session is running; its relay MCP is still initializing.") :
             Result(profile, "ready", "The native session and relay MCP are ready.");
         var activity = native.TryGetProperty("activity", out var observed) && observed.ValueKind == JsonValueKind.String ? observed.GetString() : null;
@@ -93,6 +96,7 @@ public sealed class AgentControl(SettingsStore settings, WslBridge bridge) : ISe
                 ? revision.GetInt64() : null,
             SupportsWorkspaceConfiguration = native.TryGetProperty("supportsWorkspaceConfiguration", out var supported) &&
                 supported.ValueKind == JsonValueKind.True,
+            TerminalCondition = condition,
             Activity = result.State == "awaiting_approval" ? "awaiting_approval" :
                 result.State == "ready" && activity is "working" or "waiting_for_input" ? activity : "unknown"
         };

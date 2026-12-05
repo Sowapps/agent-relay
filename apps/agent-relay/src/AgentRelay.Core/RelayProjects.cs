@@ -113,6 +113,10 @@ public sealed class ProjectPolicy(IProjectConfigurationStore configuration)
         Configuration().Memberships.Any(member => member.ProjectId == projectId && member.EndpointId == caller.EndpointId &&
             member.Capabilities.Contains(RelayCapabilities.ManageProjectRequests));
 
+    public bool CanManageProjectSessions(CallerIdentity caller, Guid projectId) => caller.ProjectIds.Contains(projectId) &&
+        Configuration().Memberships.Any(member => member.ProjectId == projectId && member.EndpointId == caller.EndpointId &&
+            (member.Capabilities.Contains(RelayCapabilities.ManageProjectRequests) || member.Capabilities.Contains(RelayCapabilities.ManageProject)));
+
     public void DemandRequestManagement(CallerIdentity caller, Guid projectId)
     {
         if (!CanManageRequests(caller, projectId)) Denied();
@@ -241,5 +245,5 @@ public sealed class ProjectPolicy(IProjectConfigurationStore configuration)
             throw new RelayException("invalid_path", "Expected a nonempty relative artifact path without traversal.");
     }
 
-    private static void Denied() => throw new RelayException("capability_denied", "This connection is not authorized for the selected project, participant or capability.");
+    private static void Denied() => throw new RelayException("capability_denied", "This connection is not authorized for the selected project, participant or capability.", false);
 }

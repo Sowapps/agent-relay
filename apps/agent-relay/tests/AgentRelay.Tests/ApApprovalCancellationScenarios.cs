@@ -172,6 +172,21 @@ internal static class ApApprovalCancellationScenarios
         settings.Save(configuration with { Memberships = configuration.Memberships.Select(member => member.EndpointId == owner
             ? member with { Capabilities = [.. member.Capabilities, RelayCapabilities.DecideApproval] } : member).ToArray() });
         var reviewed = await app.ReadSessionTerminalAsync(caller, session.Id, token);
+        var manager = new CallerIdentity(peer, [project]);
+        var input = new TerminalInput(Guid.NewGuid(), new('a', 64), "enter");
+        await RefusesAsync("capability_denied", () => app.ReadSessionTerminalAsync(manager, session.Id, token));
+        configuration = settings.Load();
+        settings.Save(configuration with { Memberships = configuration.Memberships.Select(member => member.EndpointId == peer
+            ? member with { Capabilities = [.. member.Capabilities, RelayCapabilities.ManageProjectRequests] } : member).ToArray() });
+        Check(await app.ReadSessionTerminalAsync(manager, session.Id, token) is { CanSendInput: false, CanEscape: true },
+            "The project manager could not review another participant’s terminal without an approval grant.");
+        await RefusesAsync("capability_denied", () => app.InputSessionTerminalAsync(manager, session.Id, input, token));
+        configuration = settings.Load();
+        settings.Save(configuration with { Memberships = configuration.Memberships.Select(member => member.EndpointId == peer
+            ? member with { Capabilities = [.. member.Capabilities, RelayCapabilities.DecideApproval] } : member).ToArray() });
+        await RefusesAsync("capability_denied", () => app.InputSessionTerminalAsync(new CallerIdentity(peer, [Guid.NewGuid()]), session.Id, input, token));
+        Check(await app.InputSessionTerminalAsync(manager, session.Id, input, token) is { KeySent: true } sent && sent.InputId == input.Id,
+            "Reviewed input did not route to the project session with its original input ID.");
         Check(reviewed.CanDecideApproval == true &&
             (await app.SignalSessionTerminalAsync(caller, session.Id, "refuse", reviewed.Approval!.Revision, token)).KeySent,
             "The existing right did not allow the exact reviewed refusal.");
@@ -426,7 +441,10 @@ internal static class ApApprovalCancellationScenarios
         public Task<SessionSnapshot> InspectAsync(Guid id, CancellationToken token) => Task.FromResult(Activity is { } activity
             ? retained with { Activity = new(id, activity, DateTimeOffset.UtcNow) } : retained);
         public Task<SessionTerminal> ReadTerminalAsync(Guid id, CancellationToken token) =>
-            Task.FromResult(new SessionTerminal("fixture", "Prompt", RecognizedApproval ? new(new('a', 64), "Fixture approval") : null));
+            Task.FromResult(new SessionTerminal("fixture", "Prompt", RecognizedApproval ? new(new('a', 64), "Fixture approval") : null,
+                ViewportRevision: new('a', 64)));
+        public Task<TerminalSignalReceipt> InputTerminalAsync(Guid id, TerminalInput input, CancellationToken token) =>
+            Task.FromResult(new TerminalSignalReceipt(input.Key ?? "text", id == retained.Id, input.Id));
         public Task<TerminalSignalReceipt> SignalTerminalAsync(Guid id, string action, string? approvalRevision, CancellationToken token) =>
             Task.FromResult(new TerminalSignalReceipt(action, action == "escape" || action == "refuse" && RecognizedApproval));
         public bool DormancyVerified { get; set; }

@@ -8,7 +8,8 @@ public sealed record SessionDefinition(Guid Id, string Name, OperationScope Scop
     RelayWorkspace Workspace, bool AllowLocalWork, RelayWorkspace[]? AdditionalWorkspaces = null);
 public sealed record SessionSnapshot(Guid Id, string Name, OperationScope Scope, string State, string? NativeConversationId = null,
     string? Diagnostic = null, bool WorkActive = false, SessionRuntimeObservation? Runtime = null, SessionActivityObservation? Activity = null,
-    SessionWorkspaceView? WorkspaceConfiguration = null, SessionAdmissionState? Admission = null, bool ReplacementRequired = false);
+    SessionWorkspaceView? WorkspaceConfiguration = null, SessionAdmissionState? Admission = null, bool ReplacementRequired = false,
+    TerminalCondition? TerminalCondition = null);
 public sealed record SessionActivityObservation(Guid SessionId, string State, DateTimeOffset ObservedAt, Guid? RequestId = null);
 public sealed record ReadQuery(Guid ProjectId, Guid? EndpointId = null, Guid? SessionId = null, Guid? TaskId = null,
     string? Kind = null, string? State = null, string? Search = null, DateTimeOffset? Since = null, DateTimeOffset? Until = null,
@@ -40,6 +41,8 @@ public interface IRelaySessions
         throw new RelayException("adapter_unavailable", "This session adapter has no interactive terminal.", false);
     Task<TerminalSignalReceipt> SignalTerminalAsync(Guid id, string action, string? approvalRevision, CancellationToken token) =>
         throw new RelayException("adapter_unavailable", "This session adapter cannot send terminal signals.", false);
+    Task<TerminalSignalReceipt> InputTerminalAsync(Guid id, TerminalInput input, CancellationToken token) =>
+        throw new RelayException("adapter_unavailable", "This session adapter cannot send reviewed terminal input.", false);
     // Returning false confirms the terminal is closed while process termination remains uncertain.
     Task<bool> CloseApprovalSessionAsync(WorkRequest request, CancellationToken token) =>
         throw new RelayException("cancellation_unconfirmed", "The native adapter cannot verify this terminal's closure.", false);
@@ -123,7 +126,8 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
         using var projectLease = Admission.Enter(retained.Scope.ProjectId);
         using var policySnapshot = policy.Pin();
         var session = await sessions.GetAsync(id, token);
-        policy.Demand(caller, session.Scope.ProjectId, RelayCapabilities.ReadHistory);
+        if (!policy.CanManageProjectSessions(caller, session.Scope.ProjectId))
+            DemandRequestRead(caller, session.Scope.ProjectId);
         return policy.Configuration().Projects.Single(project => project.Id == session.Scope.ProjectId).Enabled
             ? await InspectAdmissionAsync(caller, session, token) : await WithAdmissionAsync(caller, session, token);
     }
@@ -131,7 +135,9 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
     public async Task<ReadPage<SessionSnapshot>> SessionsAsync(CallerIdentity caller, ReadQuery query, CancellationToken token)
     {
         using var policySnapshot = policy.Pin();
-        policy.Demand(caller, query.ProjectId, RelayCapabilities.ReadHistory);
+        if (policy.CanManageProjectSessions(caller, query.ProjectId))
+            return await sessions.AllAsync(query, token);
+        DemandRequestRead(caller, query.ProjectId);
         return await sessions.ListAsync(query, caller.EndpointId, token);
     }
 
@@ -143,10 +149,13 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
         using var policySnapshot = policy.Pin();
         using var lease = await Gate(id, token);
         var observed = await sessions.GetAsync(id, token);
-        var managesTarget = action == "close" && approvalRequestId is not null && policy.CanManageRequests(caller, observed.Scope.ProjectId);
+        var managesTarget = action is ("close" or "interrupt" or "reopen" or "start") &&
+            policy.CanManageProjectSessions(caller, observed.Scope.ProjectId);
         var appliesWorkspaces = observed.WorkspaceConfiguration?.Pending == true && action is ("close" or "reopen") && approvalRequestId is null;
         if (appliesWorkspaces) policy.DemandSessionWorkspaceManagement(caller, observed);
         var session = managesTarget || appliesWorkspaces ? observed : await OwnedAsync(caller, id, RelayCapabilities.ManageSession, token);
+        if (action is ("start" or "reopen") && !policy.Configuration().Projects.Single(project => project.Id == session.Scope.ProjectId).Enabled)
+            throw new RelayException("project_archived", "Reactivate the project before opening a native session.", false);
         if (appliesWorkspaces && work.IsSessionActive(id))
             throw new RelayException("busy", "Wait for the active work before closing or reopening to apply the workspace configuration.", false);
         if (policy.Configuration().Projects.Single(project => project.Id == session.Scope.ProjectId).ArchiveRequested && action is not ("close" or "interrupt"))

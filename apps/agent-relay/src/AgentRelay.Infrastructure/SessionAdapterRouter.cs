@@ -36,6 +36,8 @@ internal sealed class SessionAdapterRouter(IRelaySessions retained, IReadOnlyDic
 
     public async Task<TerminalSignalReceipt> SignalTerminalAsync(Guid id, string action, string? revision, CancellationToken token) =>
         await (await SelectAsync(id, token)).SignalTerminalAsync(id, action, revision, token);
+    public async Task<TerminalSignalReceipt> InputTerminalAsync(Guid id, TerminalInput input, CancellationToken token) =>
+        await (await SelectAsync(id, token)).InputTerminalAsync(id, input, token);
 
     public async Task<bool> CloseApprovalSessionAsync(WorkRequest request, CancellationToken token) =>
         await (await SelectAsync(request.SessionId!.Value, token)).CloseApprovalSessionAsync(request, token);

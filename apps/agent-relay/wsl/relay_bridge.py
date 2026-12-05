@@ -38,6 +38,9 @@ def main():
         return native_clients.inspect_turn(root, profile, request['requestId'], request.get('releaseOnly', False))
     if profile != 'command' and action == 'signal_terminal':
         return terminal_control.signal(root, profile, request['sessionId'], request['action'], request.get('approvalRevision'))
+    if profile != 'command' and action == 'terminal_input':
+        return terminal_control.input_at_viewport(root, profile, request['sessionId'], request['inputId'],
+                                                  request['viewportRevision'], request.get('key'), request.get('text'))
     if action in ['prepare_approval_stop', 'confirm_approval_stop'] and profile != 'command':
         return approval_stop.recover(root, profile, request, action == 'confirm_approval_stop')
     if action == 'verify_closed_approval' and profile != 'command':

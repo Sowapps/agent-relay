@@ -42,7 +42,7 @@ public sealed class ScopedSessions(SessionService sessions, AgentControl agents,
         var activity = active(id) && agent.Activity == "waiting_for_input" ? "unknown" : agent.Activity;
         await sessions.ConfirmWorkspaceLaunchAsync(record.Definition!, agent, token);
         return (await SnapshotAsync(record, token)) with { State = agent.State, Diagnostic = agent.Message, NativeConversationId = agent.NativeConversationId,
-            Runtime = observation, Activity = new(id, activity, observation.ObservedAt) };
+            Runtime = observation, Activity = new(id, activity, observation.ObservedAt), TerminalCondition = agent.TerminalCondition };
     }
 
     public async Task<SessionSnapshot> InspectForArchiveAsync(Guid id, CancellationToken token)
@@ -95,14 +95,19 @@ public sealed class ScopedSessions(SessionService sessions, AgentControl agents,
     public async Task<SessionTerminal> ReadTerminalAsync(Guid id, CancellationToken token)
     {
         var record = await context.RecordAsync(id, token);
-        context.ValidateDefinition(record.Definition!);
         return await sessions.ReadTerminalAsync(record, token);
     }
     public async Task<TerminalSignalReceipt> SignalTerminalAsync(Guid id, string action, string? approvalRevision, CancellationToken token)
     {
         var record = await context.RecordAsync(id, token);
-        context.ValidateDefinition(record.Definition!);
+        if (action != "escape") context.ValidateDefinition(record.Definition!);
         return await sessions.SignalTerminalAsync(record, action, approvalRevision, token);
+    }
+    public async Task<TerminalSignalReceipt> InputTerminalAsync(Guid id, TerminalInput input, CancellationToken token)
+    {
+        var record = await context.RecordAsync(id, token);
+        context.ValidateDefinition(record.Definition!);
+        return await sessions.InputTerminalAsync(record, input, token);
     }
     public async Task<bool> CloseApprovalSessionAsync(WorkRequest request, CancellationToken token)
     {

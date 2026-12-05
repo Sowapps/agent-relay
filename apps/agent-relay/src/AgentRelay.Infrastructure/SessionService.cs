@@ -367,7 +367,7 @@ public sealed class SessionService
 
     internal async Task<SessionTerminal> ReadTerminalAsync(RelaySession session, CancellationToken token)
     {
-        var profile = await ResolveAsync(session.Id, session.ProfileId, token);
+        var profile = TerminalProfile(session);
         var result = await bridge.CallAsync(profile, "read_terminal", new { SessionId = session.Id }, token);
         return result.Deserialize<SessionTerminal>(RelayJson.Options)
             ?? throw new RelayException("terminal_unavailable", "The session adapter returned no terminal snapshot.", false);
@@ -375,11 +375,30 @@ public sealed class SessionService
 
     internal async Task<TerminalSignalReceipt> SignalTerminalAsync(RelaySession session, string action, string? approvalRevision, CancellationToken token)
     {
-        var profile = await ResolveAsync(session.Id, session.ProfileId, token);
+        var profile = action == "escape" ? TerminalProfile(session) : await ResolveAsync(session.Id, session.ProfileId, token);
         var result = await bridge.CallAsync(profile, "signal_terminal", new { SessionId = session.Id, Action = action, ApprovalRevision = approvalRevision }, token);
         var receipt = result.Deserialize<TerminalSignalReceipt>(RelayJson.Options);
         return receipt is { KeySent: true } && receipt.Action == action ? receipt :
             throw new RelayException("terminal_signal_unconfirmed", "The adapter did not confirm sending the key. Read the current terminal.", true);
+    }
+
+    internal async Task<TerminalSignalReceipt> InputTerminalAsync(RelaySession session, TerminalInput input, CancellationToken token)
+    {
+        var profile = await ResolveAsync(session.Id, session.ProfileId, token);
+        var result = await bridge.CallAsync(profile, "terminal_input", new
+        {
+            SessionId = session.Id, InputId = input.Id, input.ViewportRevision, input.Key, input.Text
+        }, token);
+        var receipt = result.Deserialize<TerminalSignalReceipt>(RelayJson.Options);
+        return receipt is { KeySent: true } && receipt.InputId == input.Id ? receipt :
+            throw new RelayException("terminal_signal_unconfirmed", "The adapter did not confirm the identified input. Read the terminal before continuing.", true);
+    }
+
+    private static WslProfile TerminalProfile(RelaySession session)
+    {
+        if (session.State is "closed" or "preparing" or "setup_failed" || !NativeLayout.IsSession(session.Root, session.Id))
+            throw new RelayException("terminal_unavailable", "No live owned terminal is available for this retained session.", false);
+        return session.Template with { Root = session.Root };
     }
 
     internal async Task<bool> VerifyDormantApprovalAsync(RelaySession session, WorkRequest request, CancellationToken token)

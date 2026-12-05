@@ -30,7 +30,7 @@ def exercise(base):
     from native_clients import process_stamp, tmux
     from approval_stop import pane, verify_dormant
     from native_errors import NativeFailure
-    from terminal_control import read, signal
+    from terminal_control import input_at_viewport, read, signal
 
     session = str(uuid.uuid4())
     root = base / 'sessions' / session.replace('-', '')
@@ -129,6 +129,68 @@ def exercise(base):
         assert read(root, 'codex', session)['approval'] is None
         assert bridge('signal_terminal', action='escape')['keySent']
         wait_for(lambda: seen.read_bytes() == b'y\x1b\x1byn\x1b')
+        before = seen.read_bytes()
+        screen.write_text('Field 1/1\nAllow the relay_project MCP server to run tool "invoke_operation"?\n'
+                          'operation_id: list_results\n'
+                          '› 1. Allow                   Run the tool and continue.\n'
+                          '  2. Allow for this session  Run the tool and remember this choice for this session.\n'
+                          '  3. Always allow            Run the tool and remember this choice for future tool calls.\n'
+                          '  4. Cancel                  Cancel this tool call\n'
+                          '  enter to submit | esc to cancel\n')
+        tmux(root, 'send-keys', '-t', 'codex', 'r')
+        wait_for(lambda: 'Field 1/1' in read(root, 'codex', session)['text'])
+        modern = bridge('read_terminal')['approval']
+        assert modern is not None
+        assert bridge('signal_terminal', action='approve', approvalRevision=modern['revision'])['keySent']
+        wait_for(lambda: seen.read_bytes() == before + b'\r')
+
+        screen.write_text('Unknown terminal interaction\nReturn to select | Esc to cancel\n')
+        tmux(root, 'send-keys', '-t', 'codex', 'r')
+        wait_for(lambda: 'Unknown terminal interaction' in read(root, 'codex', session)['text'])
+        unknown = bridge('read_terminal')
+        assert unknown['approval'] is None and unknown['condition']['kind'] == 'input_required'
+        input_id = str(uuid.uuid4())
+        rejects('terminal_changed', lambda: input_at_viewport(root, 'codex', session, input_id, modern['revision'], 'down', None))
+        receipt = bridge('terminal_input', inputId=input_id, viewportRevision=unknown['viewportRevision'], key='enter')
+        wait_for(lambda: seen.read_bytes() == before + b'\r\r')
+        assert bridge('terminal_input', inputId=input_id, viewportRevision=unknown['viewportRevision'], key='enter') == receipt
+        rejects('id_conflict', lambda: input_at_viewport(root, 'codex', session, input_id, unknown['viewportRevision'], 'escape', None))
+        rejects('invalid_request', lambda: input_at_viewport(root, 'codex', session, str(uuid.uuid4()),
+                unknown['viewportRevision'], None, 'fixture\n'))
+        assert seen.read_bytes() == before + b'\r\r'
+        claude_folder = root / 'claude'
+        (claude_folder / 'data').mkdir(parents=True)
+        (claude_folder / 'context.json').write_text(json.dumps({'sessionId': session, **scope}))
+        claude_screen, claude_keys = base / 'claude-screen.txt', base / 'claude-keys'
+        claude_screen.write_text('Do you want to proceed?\n'
+                                 '❯ 1. Yes\n'
+                                 '  2. Yes, and don’t ask again\n'
+                                 '  3. No\n'
+                                 ' Esc to cancel · Tab to amend\n')
+        tmux(root, 'new-session', '-d', '-s', 'claude', 'python3', str(agent), str(claude_screen), str(claude_keys))
+        claude = wait_for(lambda: read(root, 'claude', session)['approval'])
+        assert signal(root, 'claude', session, 'approve', claude['revision'])['keySent']
+        wait_for(lambda: claude_keys.exists() and claude_keys.read_bytes() == b'\r')
+        claude_screen.write_text('Unfamiliar Claude setup\nSelect a profile\nEsc to cancel\n')
+        tmux(root, 'send-keys', '-t', 'claude', 'r')
+        wait_for(lambda: 'Unfamiliar' in read(root, 'claude', session)['text'])
+        choice = read(root, 'claude', session)
+        assert choice['approval'] is None and choice['condition']['kind'] == 'input_required'
+        assert input_at_viewport(root, 'claude', session, str(uuid.uuid4()), choice['viewportRevision'], 'escape', None)['keySent']
+        wait_for(lambda: claude_keys.read_bytes() == b'\r\x1b')
+        claude_screen.write_text('Unstructured screen without known instructions\n')
+        tmux(root, 'send-keys', '-t', 'claude', 'r')
+        wait_for(lambda: 'Unstructured screen' in read(root, 'claude', session)['text'])
+        opaque = read(root, 'claude', session)
+        assert opaque['condition']['kind'] == 'unknown'
+        interrupted_id = str(uuid.uuid4())
+        (claude_folder / 'data' / f'terminal-input-{interrupted_id}.json').write_text('{')
+        rejects('terminal_signal_unconfirmed', lambda: input_at_viewport(root, 'claude', session, interrupted_id,
+                opaque['viewportRevision'], 'enter', None))
+        assert claude_keys.read_bytes() == b'\r\x1b'
+        literal = 'mode 1'
+        assert input_at_viewport(root, 'claude', session, str(uuid.uuid4()), opaque['viewportRevision'], None, literal)['keySent']
+        wait_for(lambda: claude_keys.read_bytes() == b'\r\x1b' + literal.encode())
         assert not other_keys.exists()
         original = str(uuid.uuid4())
         history = folder / 'config' / 'sessions'
@@ -146,6 +208,7 @@ def exercise(base):
         assert proof['dormant'], proof
         assert tmux(root, 'has-session', '-t', 'independent', check=False).returncode == 0
         print('NATIVE_TERMINAL_CONTROL=PASS (fresh one-time decision, stale/replay refusal, unknown prompt Escape, other pane untouched)')
+        print('NATIVE_TERMINAL_RECOVERY=PASS (Codex MCP choice, Claude approval and unknown viewport control, duplicate refused or retained)')
         print('NATIVE_DORMANT_APPROVAL=PASS (original terminal absent, pinned conversation retained)')
     finally:
         tmux(root, 'kill-server', check=False)
