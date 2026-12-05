@@ -1,7 +1,7 @@
 """Qualify complete update without losing work or a retained WSL conversation."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import ctypes
 from datetime import datetime
 from functools import partial
@@ -220,7 +220,8 @@ def qualify(baseline, candidate, output, distribution, linux_user, verify_native
         return wsl("import json,pathlib,sys; p=pathlib.Path(json.load(sys.stdin)); print(p.read_text() if p.is_file() else '')", path)
 
     def retained(identifier):
-        with sqlite3.connect((data / 'relay.sqlite').as_uri() + '?mode=ro', uri=True) as database:
+        # sqlite3's transaction context does not close the Windows file handle.
+        with closing(sqlite3.connect((data / 'relay.sqlite').as_uri() + '?mode=ro', uri=True)) as database:
             row = database.execute('SELECT payload FROM work WHERE id=?', (identifier,)).fetchone()
         return json.loads(row[0]) if row else {}
 
@@ -316,6 +317,7 @@ p=json.load(sys.stdin); root=pathlib.Path(p['path']); root.mkdir(mode=0o700)
                             update(updater, action='resume')
                         except UpdateFailure as failure:
                             failure_id = failure.error['diagnosticId']
+                            result['rollbackFault'] = {'transaction': prepared['id'], 'diagnosticId': failure_id}
                         else:
                             raise AssertionError('The fixture update published a locked runtime pointer.')
 
@@ -334,6 +336,8 @@ p=json.load(sys.stdin); root=pathlib.Path(p['path']); root.mkdir(mode=0o700)
                     assert restored['nativeConversationId'] == initial['nativeId'], restored
                     assert restored['runtime']['native']['generation'] == before_update['runtime']['native']['generation']
                     assert completed(warm) == original and retained(first) == approval and native_read(history_file) == old_history
+                    restored_terminal = call('read_session_terminal', {'session_id': session})['terminal']
+                    assert 'Would you like to run the following command?' in restored_terminal['text']
                     result['rollback'] = {'transaction': rolled_back['id'], 'diagnosticId': failure_id,
                                           'version': old_version, 'sameSessionAndApproval': True, 'sameHistory': True}
                     prepared = update(candidate_runtime, action='prepare', candidate=candidate)
