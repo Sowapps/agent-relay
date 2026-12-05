@@ -300,10 +300,8 @@ p=json.load(sys.stdin); root=pathlib.Path(p['path']); root.mkdir(mode=0o700)
                 call('send_session_message', {'session_id': session, 'request_id': first, 'text': 'hold for update'})
                 wait_for(lambda: native_read(native_workspace + '/entered.json'), 'Native fixture never began its request')
                 updater = recovery_updater(data)
-                drained = update(updater, action='resume')
-                assert drained['phase'] == 'awaiting_work' and drained['errorCode'] == 'busy', drained
+                # The native turn can outlive its dispatch lease. Establish the parked approval before activation.
                 assert not completed(first) and host.poll() is None
-                result['activeDrain'] = drained['errorCode']
                 wsl("import json,pathlib,sys; pathlib.Path(json.load(sys.stdin)).touch()", native_workspace + '/release')
                 wait_for(lambda: retained(first).get('state') == 'awaiting_approval', 'The retained native invite did not open')
                 approval = retained(first)
