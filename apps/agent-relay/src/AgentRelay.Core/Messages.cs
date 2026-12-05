@@ -13,6 +13,9 @@ public sealed class RelayException(string code, string message, bool? effectsPos
     public bool NativeTurnEnded { get; } = nativeTurnEnded;
     public TimeSpan? NativeRetryDelay { get; } = nativeRetryDelay;
     public SessionBlocker[]? Blockers { get; init; }
+    public AdmissionConflict? AdmissionConflict { get; init; }
+    public Guid? IncidentId { get; set; }
+    public bool? IncidentRecorded { get; set; }
 }
 
 public interface IExchangeStore

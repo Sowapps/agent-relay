@@ -49,7 +49,7 @@ public sealed partial class RelayApplication
                 AlternativeAction: alternative)];
         }
         return new RelayException(error.Code, error.Message, error.EffectsPossible, error.NativeTurnEnded, error.NativeRetryDelay)
-        { Blockers = known };
+        { Blockers = known, AdmissionConflict = error.AdmissionConflict };
     }
 
     private async Task<SessionSnapshot> WithAdmissionAsync(CallerIdentity caller, SessionSnapshot session, CancellationToken token)

@@ -123,7 +123,7 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
     public async Task<SessionSnapshot> SessionAsync(CallerIdentity caller, Guid id, CancellationToken token)
     {
         var retained = await sessions.GetAsync(id, token);
-        using var projectLease = Admission.Enter(retained.Scope.ProjectId);
+        using var projectLease = Admission.EnterWork(retained.Scope.ProjectId);
         using var policySnapshot = policy.Pin();
         var session = await sessions.GetAsync(id, token);
         if (!policy.CanManageProjectSessions(caller, session.Scope.ProjectId) && !policy.CanReadMandatedSession(caller, session))
@@ -411,7 +411,7 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
 
     public async Task<ReadPage<InboxMessage>> InboxAsync(CallerIdentity caller, ReadQuery query, CancellationToken token)
     {
-        using var projectLease = Admission.Enter(query.ProjectId);
+        using var projectLease = Admission.EnterWork(query.ProjectId);
         using var policySnapshot = policy.Pin();
         policy.Demand(caller, query.ProjectId, RelayCapabilities.ReceiveMessage);
         if (query.SessionId is { } id)

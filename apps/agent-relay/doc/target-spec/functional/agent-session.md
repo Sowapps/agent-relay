@@ -76,6 +76,8 @@ Delegation alone grants no permission to send mail, deploy, push, delete or publ
 
 ## Retained monitoring and session discussion
 
+The project principal can inspect retained failures, native alerts and current session blockers for the project through MCP. A project-scoped refusal before admission has its own searchable incident reference even when no work record exists. The incident identifies the observation, source, operation, correlation, execution certainty and next action without retaining secrets. When an admission lease causes refusal, the holder and minimum retry delay are visible. Session inspection and inbox import do not exclude submission. Genuine project changes retain their admission boundary, and uncertain work cannot be replayed automatically (evidence `2026-12-05-project-incident-visibility`).
+
 A human can navigate from a relayed project to its tasks, activity, messages and sessions, then follow a session’s retained requests, results, replies, independent reports and errors in chronological order. The relay must not invent a complete native transcript or a correlation between unrelated projects/sessions. Unknown context and partial history remain explicit.
 
 History state filters are distinct from period/participant/text filters. Default all-history navigation and clear visible/matching/loaded counts make retained work discoverable. Empty filtered views explain the active restrictions and offer reset. Clickable controls provide perceptible hover and keyboard focus feedback.

@@ -62,7 +62,7 @@ Parameters ending in `_id` are UUIDs, except `command_id` which is a configured 
 | inspect_transfer | request_id | Inspect owned partial of an idle transfer |
 | cleanup_transfer | request_id | Explicitly remove only owned temporary partial, preserve final file |
 | list_results | project_id | Query fields below; newest-first previews |
-| list_events | project_id | Query fields below; newest-first durable state events |
+| list_events | project_id | Newest-first state events and project incidents. Search by diagnostic, call or request ID, operation or error code |
 | read_inbox | project_id | Query fields below; native import, oldest-first consumer cursor |
 | transfer_file | session_id, source, destination | request_id, replace; one file with explicit artifact identities |
 
@@ -93,6 +93,14 @@ After confirmed native handoff, a session message enters `awaiting_reply`. The o
 While the request is in `retry_wait`, `retry.dueAt` gives the earliest time for the next attempt. The wait survives a Relay restart and frees the execution slot for other sessions. Use `cancel_operation` to remove the scheduled retry without sending terminal input. Before retrying, Relay checks for the original reply and revalidates the session and grants.
 
 Use `read_inbox` for the original project and session, then `get_result` with the original ID. A valid correlated reply can complete the same request later. The error event stays in its history. `get_result` also reconciles an already imported reply if it arrived while the Windows worker was still running.
+
+### Find a project incident
+
+Use `list_events` with the project ID. The project principal can find incidents from other participants using `project.requests.manage` or existing project history access. Search by `diagnosticId` from a refusal, a `call_id`, an original `request_id`, an operation or an error code. Use `state` to filter `refused`, `error` or `alert`. An incident can exist while `get_result` still returns `not_found`, because the request was never admitted. The incident contains safe operation identifiers, observation time, source, execution status and recovery. No request text or credentials are recorded in the incident.
+
+For `busy` with `admissionConflict`, read the holder's operation, correlation ID and acquisition time. The retry delay is a minimum wait. If execution is `not_started`, retry the same intended work with its original request ID after the conflict clears. If delivery is unconfirmed, inspect the original result, session and inbox before proceeding. No automatic replay is authorized by the diagnostic. Session inspection and inbox import can run during submission. A real project or configuration change can still require exclusive admission.
+
+Use `get_session` for current blockers and observations, `get_result` for a retained execution outcome, and `get_connection_status` for maintenance and connection failures. If an error reports `incidentRecorded: false`, the project incident could not be stored or the project could not be safely identified. Keep that error and its reference. If the relay is unreachable, ask the relay maintainer and inspect the original request after recovery.
 
 ### Inspect and answer a native approval
 

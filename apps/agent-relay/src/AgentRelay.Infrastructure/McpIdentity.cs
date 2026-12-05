@@ -8,7 +8,8 @@ using AgentRelay.Protocol;
 
 namespace AgentRelay.Infrastructure;
 
-public sealed record McpFailureData(string Code, string Message, string Recovery, string Execution, string? DiagnosticId, SessionBlocker[]? Blockers = null);
+public sealed record McpFailureData(string Code, string Message, string Recovery, string Execution, string? DiagnosticId, SessionBlocker[]? Blockers = null,
+    AdmissionConflict? AdmissionConflict = null, bool? IncidentRecorded = null);
 public sealed record McpFailureEnvelope(McpFailureData Error);
 public sealed record McpConnectionStatus(string Version, string ContractHash, string Generation, McpHostStatus Host, string? InstanceId, string? BrokerVersion, bool ClientRefreshRequired, bool AutomaticClientReload, string Recovery,
     UpdateFailureSummary? LastUpdateError = null, InstallationUpdateView? Update = null);
@@ -55,7 +56,14 @@ public static class McpErrors
 {
     public static object Result(Exception error, string? diagnosticId = null)
     {
-        var code = error is RelayException relay ? relay.Code : error is UnauthorizedAccessException ? "storage_unavailable" : error is IOException ? "storage_unavailable" : "internal_error";
+        var failure = Describe(error, diagnosticId);
+        return new { isError = true, structuredContent = new McpFailureEnvelope(failure), content = new[] { new { type = "text", text = failure.Message + " [" + failure.Code + "]" } } };
+    }
+
+    internal static McpFailureData Describe(Exception error, string? diagnosticId = null)
+    {
+        var relay = error as RelayException;
+        var code = relay?.Code ?? (error is UnauthorizedAccessException or IOException ? "storage_unavailable" : "internal_error");
         var message = code switch
         {
             "relay_migrated" => "This relay data scope was migrated. Reload the MCP connection using the current installation; do not recreate the old database.",
@@ -68,6 +76,8 @@ public static class McpErrors
         };
         var recovery = code switch
         {
+            "busy" when relay?.AdmissionConflict is not null => "wait_for_admission_then_retry_if_not_started",
+            "capability_denied" => "inspect_project_access",
             "operation_unknown" or "operation_revision_unsupported" => "discover_operations",
             "client_catalog_outdated" or "connection_outdated" or "relay_migrated" => "reload_client_connection",
             "runtime_contract_mismatch" => "inspect_relay_runtime",
@@ -90,6 +100,7 @@ public static class McpErrors
                 "session_runtime_still_active" or "session_closure_changed" => "inspect_session",
             _ => "inspect_before_retry"
         };
-        return new { isError = true, structuredContent = new McpFailureEnvelope(new(code, message, recovery, error is RelayException { EffectsPossible: false } ? "not_started" : "unconfirmed", diagnosticId, (error as RelayException)?.Blockers)), content = new[] { new { type = "text", text = message + " [" + code + "]" } } };
+        return new(code, message, recovery, relay?.EffectsPossible == false ? "not_started" : "unconfirmed",
+            relay?.IncidentId?.ToString("D") ?? diagnosticId, relay?.Blockers, relay?.AdmissionConflict, relay?.IncidentRecorded);
     }
 }

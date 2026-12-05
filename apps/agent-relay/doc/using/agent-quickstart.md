@@ -13,6 +13,7 @@ For a downloaded Windows ZIP, start with [portable installation](portable-releas
 | Open, reuse, recover or close a session | [Session lifecycle](#a-named-reusable-conversation) and [Sessions and MCP](sessions-and-mcp.md) |
 | Read a Codex or Claude prompt, handle `capability_denied`, or recover when the prompt is unfamiliar | [Inspect and answer a native approval](mcp-tools.md#inspect-and-answer-a-native-approval) |
 | Determine whether work was delivered, find a late reply, or recover an uncertain request | [Follow retained work](#follow-retained-work-reports-and-conversations) and [Cancel a retained approval](mcp-tools.md#cancel-a-retained-approval) |
+| Find a refusal, error, alert or admission conflict, including one with no created request | [Find a project incident](mcp-tools.md#find-a-project-incident) |
 | Run a configured command or transfer a file or report | [Commands and files](#commands-and-files) |
 | Configure project rights, session mandates, or event reactions | [Project access](mcp-tools.md#local-participants-and-project-access), [administrator procedure](bootstrap.md#grant-native-approval-for-one-project) and [Project reactions](project-reactions.md) |
 | Add a project, start the relay, or diagnose an outdated MCP connection | [Bootstrap and administration](bootstrap.md) and [Connection versions and updates](mcp-tools.md#connection-versions-and-updates) |

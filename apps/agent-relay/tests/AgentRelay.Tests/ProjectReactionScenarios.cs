@@ -37,7 +37,7 @@ internal static class ProjectReactionScenarios
         var admission = new ProjectAdmission();
         var policy = new ProjectPolicy(projects);
         ProjectReactionService Reconnect() => new(reactionStore, policy, work, evidence,
-            (target, rule) => ScopedCommands.ValidateTarget(technical.Load(), target, rule), admission.EnterWork);
+            (target, rule) => ScopedCommands.ValidateTarget(technical.Load(), target, rule), id => admission.EnterWork(id));
         var reactions = Reconnect();
 
         async Task<Guid> Completed(Guid sourceSession, bool correlated = true)

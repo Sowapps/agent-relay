@@ -11,6 +11,8 @@ public sealed class ProjectJournal(RelayDatabase database) : IRelayJournal
     public Task<ReadPage<RelaySession>> SessionsAsync(ReadQuery query, Guid ownerId, CancellationToken token, SessionMandate[]? mandates = null) =>
         ReadAsync<RelaySession>("sessions", query, ownerId, token, mandates: mandates);
     public Task<ReadPage<WorkEvent>> EventsAsync(ReadQuery query, CancellationToken token) => ReadAsync<WorkEvent>("work_events", query, null, token);
+    public Task RecordIncidentAsync(WorkEvent incident, CancellationToken token) =>
+        new SqliteDocuments<WorkEvent>(database, "work_events").SaveAsync(incident.Id, incident, token);
 
     // Local administrator observation only: does not poll an agent or advance its inbox cursor.
     internal Task<ReadPage<InboxMessage>> ObserveMessagesAsync(ReadQuery query, CancellationToken token) => ReadAsync<InboxMessage>("inbox", query, null, token, incrementalInbox: false);
@@ -57,7 +59,13 @@ public sealed class ProjectJournal(RelayDatabase database) : IRelayJournal
         if (query.Until is { } until) { clauses.Add("julianday(json_extract(payload,'$." + date + "'))<=julianday($until)"); command.Parameters.AddWithValue("$until", until.ToUniversalTime().ToString("O")); }
         if (query.Search is { Length: > 0 } search)
         {
-            clauses.Add(table == "work" ? "instr(lower(coalesce(json_extract(payload,'$.metadata.label'),'')||char(10)||coalesce(json_extract(payload,'$.request.text'),'')||char(10)||coalesce(json_extract(payload,'$.result.output'),'')),lower($search))>0" : table == "sessions" ? "instr(lower(json_extract(payload,'$.name')),lower($search))>0" : "instr(lower(json_extract(payload,'$.text')),lower($search))>0");
+            clauses.Add(table switch
+            {
+                "work" => "instr(lower(coalesce(json_extract(payload,'$.metadata.label'),'')||char(10)||coalesce(json_extract(payload,'$.request.text'),'')||char(10)||coalesce(json_extract(payload,'$.result.output'),'')),lower($search))>0",
+                "sessions" => "instr(lower(json_extract(payload,'$.name')),lower($search))>0",
+                "work_events" => "instr(lower(coalesce(json_extract(payload,'$.id'),'')||' '||coalesce(json_extract(payload,'$.requestId'),'')||' '||coalesce(json_extract(payload,'$.incident.correlationId'),'')||' '||coalesce(json_extract(payload,'$.incident.operation'),'')||' '||coalesce(json_extract(payload,'$.errorCode'),'')),lower($search))>0",
+                _ => "instr(lower(json_extract(payload,'$.text')),lower($search))>0"
+            });
             command.Parameters.AddWithValue("$search", search);
         }
         var incremental = table == "inbox" && incrementalInbox;

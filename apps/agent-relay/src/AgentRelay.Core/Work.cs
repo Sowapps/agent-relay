@@ -59,8 +59,10 @@ public static class WorkExecution
             record is { FollowUp.State: "pending", CancellationRequestedAt: not null, SessionClosedAt: null });
 }
 public sealed record WorkProgress(long Bytes, long TotalBytes, string Phase, DateTimeOffset UpdatedAt);
-public sealed record WorkEvent(Guid Id, Guid RequestId, Guid? ProjectId, Guid? TaskId, Guid? AttemptId, Guid? SessionId,
-    Guid? EndpointId, string State, DateTimeOffset OccurredAt, string? ErrorCode = null);
+public sealed record WorkEvent(Guid Id, Guid? RequestId, Guid? ProjectId, Guid? TaskId, Guid? AttemptId, Guid? SessionId,
+    Guid? EndpointId, string State, DateTimeOffset OccurredAt, string? ErrorCode = null, ProjectIncident? Incident = null);
+public sealed record ProjectIncident(string Operation, Guid CorrelationId, string Source, string Execution, string Recovery,
+    AdmissionConflict? AdmissionConflict = null, string? Fact = null, string[]? BlockerCodes = null);
 public sealed record WorkMetadata(string Label, string Context);
 public sealed record RequestAdministration(long Revision, string Disposition, string? Label, string? Note,
     string? Status, Guid ActorId, DateTimeOffset UpdatedAt);

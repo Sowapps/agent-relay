@@ -109,6 +109,7 @@ public sealed class RelayPipeServer : IDisposable
                     }
                     else if (authenticated is { Administrator: true } && request.Operation is "configure_projects" or "connection" && projects is not null && dataDirectory is not null)
                     {
+                        using var operation = projects.Application.Admission.Identify(request.Operation, Guid.NewGuid());
                         using var admission = request.Operation == "configure_projects" ? projects.Application.Admission.Configure() : null;
                         if (request.Operation == "configure_projects" && (projects.Work.IsActive || mvp?.Work.IsActive == true)) throw new RelayException("busy", "Wait for active work before changing central project policy.");
                         response = await ProjectMaintenance.ApplyAsync(dataDirectory, request, deadline.Token);
@@ -120,6 +121,7 @@ public sealed class RelayPipeServer : IDisposable
                         throw new RelayException("legacy_unassigned", "Select an authorized project and use its scoped operation; legacy profile actions cannot infer project rights.");
                     else if (request.Operation == "configure" && projects is not null && mvp is not null)
                     {
+                        using var operation = projects.Application.Admission.Identify(request.Operation, Guid.NewGuid());
                         using var admission = projects.Application.Admission.Configure();
                         if (projects.Work.IsActive || mvp.Work.IsActive) throw new RelayException("busy", "Wait for active project work before changing technical endpoint bindings.");
                         response = await mvp.DispatchAsync(request, deadline.Token).ConfigureAwait(false);
@@ -138,7 +140,8 @@ public sealed class RelayPipeServer : IDisposable
                     }
                 }
                 catch (SqliteException error) { reportError(error); response = new(Error: new("storage_unavailable", "Relay storage is unavailable. Inspect the local diagnostic; no replacement database or permission change was attempted.")); }
-                catch (RelayException error) { response = new(null, new(error.Code, error.Message, error.EffectsPossible, error.Blockers)); }
+                catch (RelayException error) { response = new(null, new(error.Code, error.Message, error.EffectsPossible, error.Blockers,
+                    error.AdmissionConflict, error.IncidentId, error.IncidentRecorded)); }
                 catch (Exception error) when (error is JsonException or InvalidDataException)
                 { response = new(null, new("invalid_frame", "The local request is malformed.")); }
                 catch (Exception error) when (error is not OperationCanceledException and not IOException)

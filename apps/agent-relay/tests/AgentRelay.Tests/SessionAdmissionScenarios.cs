@@ -14,7 +14,7 @@ internal static class SessionAdmissionScenarios
         var scope = new OperationScope(project, owner.Id, receiver.Id, folder.Id);
         var session = Guid.NewGuid();
         var caller = new CallerIdentity(owner.Id, [project]);
-        var grants = new[] { RelayCapabilities.ReadHistory, RelayCapabilities.ManageSession, RelayCapabilities.SendMessage, RelayCapabilities.ReadFile };
+        var grants = new[] { RelayCapabilities.ReadHistory, RelayCapabilities.ManageSession, RelayCapabilities.SendMessage, RelayCapabilities.ReceiveMessage, RelayCapabilities.ReadFile };
         var configuration = new Configuration(new(1, [new(project, "Project")], [owner, receiver], [folder],
             [new(project, owner.Id, "main", grants, [new(folder.Id, true)]),
              new(project, receiver.Id, "secondary", [RelayCapabilities.ReceiveMessage], [])]));
@@ -24,8 +24,9 @@ internal static class SessionAdmissionScenarios
         var store = new SqliteWorkStore(database);
         var adapter = new Adapter(new(session, "Retained", scope, "ready", NativeConversationId: Guid.NewGuid().ToString("D"),
             Activity: new(session, "waiting_for_input", now)));
-        await using var work = new WorkService(store, adapter, () => []);
-        var app = new RelayApplication(policy, work, adapter, null!);
+        await using var work = new WorkService(store, adapter, () => [new(receiver.Id.ToString("D"), true, true)]);
+        var journal = new ProjectJournal(database);
+        var app = new RelayApplication(policy, work, adapter, journal);
         WorkRequest Request() => new(Guid.NewGuid(), "fixture", "message", "Fixture", SessionId: session, Scope: scope);
         var pending = new WorkRecord(Request(), "awaiting_approval", now, now, ApprovalWaitingSince: now);
         await store.SaveAsync(pending, token);
@@ -98,6 +99,50 @@ internal static class SessionAdmissionScenarios
         var after = (await new SqliteWorkStore(new RelayDatabase(data)).FindAsync(delivery.Request.Id, token))!;
         Check(after.State == "unknown" && DeliveryProgress.From(after) is { State: "delivered", AgentAcknowledged: false },
             "mechanical receipt does not fabricate an agent reply");
+
+        async Task ConcurrentSend(Func<Task> inspect, Func<Task> entered, Action release)
+        {
+            var inspection = inspect();
+            try
+            {
+                await entered().WaitAsync(TimeSpan.FromSeconds(5));
+                var id = Guid.NewGuid();
+                var accepted = await app.MessageAsync(caller, adapter.Snapshot.Id, id, "Fixture message", null, token);
+                Check(accepted.Request.Id == id && await store.FindAsync(id, token) is not null,
+                    "a concurrent consultation must not refuse a new send");
+            }
+            finally { release(); await inspection; }
+        }
+        adapter.Snapshot = adapter.Snapshot with { Id = Guid.NewGuid() };
+        adapter.Inspection = new();
+        await ConcurrentSend(() => app.SessionAsync(caller, adapter.Snapshot.Id, token), () => adapter.Inspection.Entered.Task,
+            () => adapter.Inspection.Released.TrySetResult());
+        adapter.Snapshot = adapter.Snapshot with { Id = Guid.NewGuid() };
+        adapter.Inbox = new();
+        await ConcurrentSend(() => app.InboxAsync(caller, new(project), token), () => adapter.Inbox.Entered.Task,
+            () => adapter.Inbox.Released.TrySetResult());
+
+        new ProjectSettingsStore(data).Save(configuration.Value);
+        await using (var coordinator = new ProjectCoordinator(data))
+        {
+            var actor = new AuthenticatedConnection(caller, false);
+            var actionId = Guid.NewGuid(); var holder = Guid.NewGuid(); var unregistered = Guid.NewGuid();
+            RelayException error;
+            using (coordinator.Application.Admission.Identify("configure_projects", holder))
+            using (coordinator.Application.Admission.Configure())
+                error = await Refusal(() => coordinator.DispatchAsync(actor, new("execute_command", ProjectId: project,
+                    EndpointId: receiver.Id, WorkspaceId: folder.Id, RequestId: unregistered, CorrelationId: actionId), token));
+            Check(error is { Code: "busy", EffectsPossible: false, IncidentRecorded: true,
+                AdmissionConflict: { Holder.Operation: "configure_projects", RetryAfterMilliseconds: > 0 } } &&
+                error.AdmissionConflict.Holder.CorrelationId == holder, "a real mutation retains the blocking operation and recovery delay");
+            Check(await store.FindAsync(unregistered, token) is null, "refusal occurs before request creation");
+            var found = (await coordinator.DispatchAsync(actor, new("list_events", Query: new(project, Search: actionId.ToString("D"))), token)).Events;
+            Check(found?.Items.Single() is { State: "refused", Incident.Execution: "not_started" } item &&
+                item.Id == error.IncidentId && item.RequestId == unregistered, "the refusal is searchable without a created request");
+            Check((await Refusal(() => coordinator.DispatchAsync(new AuthenticatedConnection(new CallerIdentity(owner.Id, []), false),
+                new("list_events", Query: new(project)), token))).Code == "capability_denied", "incident history is project-scoped");
+        }
+        Console.WriteLine("PROJECT_ADMISSION_INCIDENTS=PASS (session reads, inbox reads, configuration exclusion, correlated incident, project scope)");
         Console.WriteLine("SESSION_ADMISSION_DELIVERY=PASS (pending, expired, unconfirmed stop, retained closure, interrupted delivery, late receipt)");
     }
 
@@ -121,8 +166,11 @@ internal static class SessionAdmissionScenarios
     private sealed class Adapter(SessionSnapshot initial) : IRelaySessions, IWorkExecutor
     {
         public SessionSnapshot Snapshot { get; set; } = initial;
+        public Hold? Inspection { get; set; }
+        public Hold? Inbox { get; set; }
         public Task<SessionSnapshot> GetAsync(Guid id, CancellationToken token) => Task.FromResult(Snapshot);
-        public Task<SessionSnapshot> InspectAsync(Guid id, CancellationToken token) => GetAsync(id, token);
+        public async Task<SessionSnapshot> InspectAsync(Guid id, CancellationToken token)
+        { if (Inspection is { } hold) await hold.WaitAsync(token); return Snapshot; }
         public Task<SessionSnapshot> ReopenPinnedAsync(Guid id, CancellationToken token) => ControlAsync(id, "reopen", token);
         public Task<bool> VerifyDormantApprovalAsync(WorkRequest request, CancellationToken token) => Task.FromResult(true);
         public Task VerifyClosedApprovalAsync(WorkRequest request, CancellationToken token) => Task.CompletedTask;
@@ -134,7 +182,15 @@ internal static class SessionAdmissionScenarios
         public Task<SessionSnapshot> OpenAsync(SessionDefinition definition, CancellationToken token) => throw new NotSupportedException();
         public Task<ReadPage<SessionSnapshot>> ListAsync(ReadQuery query, Guid ownerId, CancellationToken token) =>
             Task.FromResult(new ReadPage<SessionSnapshot>(query.SessionId == Snapshot.Id ? [Snapshot] : [], null, false));
-        public Task<IReadOnlyList<string>> RefreshMessagesAsync(Guid projectId, Guid recipientId, Guid? sessionId, CancellationToken token) => throw new NotSupportedException();
-        public Task<WorkResult> ExecuteAsync(WorkRequest request, CancellationToken token) => throw new NotSupportedException();
+        public async Task<IReadOnlyList<string>> RefreshMessagesAsync(Guid projectId, Guid recipientId, Guid? sessionId, CancellationToken token)
+        { if (Inbox is { } hold) await hold.WaitAsync(token); return []; }
+        public Task<WorkResult> ExecuteAsync(WorkRequest request, CancellationToken token) => Task.FromResult(new WorkResult("fixture", "done"));
+    }
+
+    private sealed class Hold
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task WaitAsync(CancellationToken token) { Entered.TrySetResult(); await Released.Task.WaitAsync(token); }
     }
 }

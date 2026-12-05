@@ -8,7 +8,8 @@ public static class McpDiagnostics
     private static readonly object gate = new();
     public static string? Record(string data, Exception error)
     {
-        if (error is RelayException) return null; // Expected failures already carry an explicit safe code/message.
+        if (error is RelayException relay)
+            return relay.IncidentId is not null ? null : RecordText(data, "Relay refusal: " + relay.Code);
         return RecordText(data, error.ToString());
     }
     public static string? RecordText(string data, string text)

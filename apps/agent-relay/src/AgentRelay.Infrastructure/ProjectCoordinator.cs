@@ -8,7 +8,7 @@ public sealed record ProjectAction(string Name, Guid? ProjectId = null, Guid? En
     string? State = null, string? ExpectedState = null, string? ApprovalRevision = null, ProjectAccessChange? Access = null,
     ProjectReactions? Reactions = null, Guid? AfterRequestId = null, RequestChange? RequestChange = null,
     Guid[]? AdditionalWorkspaces = null, SessionWorkspaceChange? WorkspaceChange = null, int? DeliveryWaitSeconds = null,
-    TerminalInput? TerminalInput = null);
+    TerminalInput? TerminalInput = null, Guid? CorrelationId = null);
 public sealed record ProjectReply(ProjectConfiguration? Configuration = null, SessionSnapshot? Session = null, WorkRecord? Operation = null,
     ReadPage<SessionSnapshot>? Sessions = null, ReadPage<WorkRecord>? Operations = null, ReadPage<InboxMessage>? Messages = null, HostReport? Host = null, ReadPage<WorkEvent>? Events = null, TransferPartial? Partial = null, RelayProject? Project = null,
     CancellationProgress? Cancellation = null, SessionTerminal? Terminal = null, TerminalSignalReceipt? TerminalSignal = null,
@@ -113,7 +113,7 @@ public sealed class ProjectCoordinator : IAsyncDisposable
         activity = Work;
         Application = new(new(Settings), Work, adapter, new ProjectJournal(database), new EndpointDiagnostics(technical), executor, executor, Settings);
         reactions = new(new SqliteProjectReactions(database), new(Settings), Work, native.ReactionRelease,
-            (endpoint, rule) => ScopedCommands.ValidateTarget(technical.Load(), endpoint, rule), Application.Admission.EnterWork, executor);
+            (endpoint, rule) => ScopedCommands.ValidateTarget(technical.Load(), endpoint, rule), id => Application.Admission.EnterWork(id, "dispatch_project_reaction"), executor);
         reactionLoop = RunBackgroundSweepAsync(promotion, token => reactions.SweepAsync(DateTimeOffset.UtcNow, token), reportError);
         var replies = new ReplyMonitor(store, (IReplyObservation)executor, reportError);
         var followUps = new CancellationFollowUpMonitor(store, Application, reportError);
@@ -180,6 +180,71 @@ public sealed class ProjectCoordinator : IAsyncDisposable
     }
 
     public async Task<ProjectReply> DispatchAsync(AuthenticatedConnection connection, ProjectAction action, CancellationToken token)
+    {
+        var correlation = action.CorrelationId ?? Guid.NewGuid();
+        using var operation = Application.Admission.Identify(action.Name, correlation);
+        try
+        {
+            var reply = await DispatchCoreAsync(connection, action, token);
+            if (reply.Messages?.Warnings is { Count: > 0 } warnings && !await RecordIncidentAsync(connection, action,
+                Guid.NewGuid(), "alert", "inbox_import_warning", new(action.Name, correlation, "inbox_import", "unconfirmed",
+                    "inspect_session_and_read_inbox", Fact: $"{warnings.Count} native import warnings were returned.")))
+                return reply with { Messages = reply.Messages with { Warnings = [.. warnings, "incident_storage_unavailable"] } };
+            return reply;
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            var failure = McpErrors.Describe(error);
+            var id = Guid.NewGuid();
+            var source = failure.AdmissionConflict is null ? "project_operation" : "relay_admission";
+            var fact = failure.Code switch
+            {
+                "busy" when failure.AdmissionConflict is not null => "A concurrent operation holds an admission lease.",
+                "capability_denied" => "The participant lacks access to perform the requested operation on the selected object.",
+                "storage_unavailable" or "internal_error" => failure.Message,
+                _ => null
+            };
+            var retained = await RecordIncidentAsync(connection, action, id,
+                failure.Execution == "not_started" ? "refused" : "error", failure.Code,
+                new(action.Name, correlation, source, failure.Execution, failure.Recovery, failure.AdmissionConflict, fact,
+                    failure.Blockers?.Select(item => item.Code).Distinct().ToArray()));
+            var relay = error as RelayException ?? new RelayException(failure.Code, failure.Message);
+            relay.IncidentId = id;
+            relay.IncidentRecorded = retained;
+            if (error is RelayException) throw;
+            throw relay;
+        }
+    }
+
+    private async Task<bool> RecordIncidentAsync(AuthenticatedConnection connection, ProjectAction action, Guid id,
+        string state, string code, ProjectIncident incident)
+    {
+        try
+        {
+            var caller = connection.Caller;
+            var request = action.RequestId is { } requestId ? await store.FindAsync(requestId, CancellationToken.None) : null;
+            var session = action.SessionId ?? action.Query?.SessionId ?? request?.Request.SessionId;
+            var scope = request?.Request.Scope;
+            if (session is { } sessionId)
+            {
+                try { scope ??= (await adapter.GetAsync(sessionId, CancellationToken.None)).Scope; }
+                catch (RelayException error) when (error.Code is "not_found" or "legacy_unassigned") { }
+            }
+            var project = scope?.ProjectId ?? action.ProjectId ?? action.Query?.ProjectId;
+            var memberships = Settings.Load().Memberships;
+            var accessible = memberships.Where(item => item.EndpointId == caller.EndpointId && caller.ProjectIds.Contains(item.ProjectId))
+                .Select(item => item.ProjectId).ToArray();
+            project ??= accessible.Length == 1 ? accessible[0] : null;
+            if (project is null || !connection.Administrator && !accessible.Contains(project.Value)) return false;
+            await observation.RecordIncidentAsync(new(id, action.RequestId, project, action.TaskId, null, session,
+                connection.Administrator ? null : caller.EndpointId, state, DateTimeOffset.UtcNow, code, incident), CancellationToken.None);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or RelayException or Microsoft.Data.Sqlite.SqliteException or System.Text.Json.JsonException)
+        { return false; }
+    }
+
+    private async Task<ProjectReply> DispatchCoreAsync(AuthenticatedConnection connection, ProjectAction action, CancellationToken token)
     {
         var caller = connection.Caller;
         static Guid Required(Guid? value, string name) => value is { } id && id != Guid.Empty ? id : throw new RelayException("invalid_request", name + " is required.");

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using AgentRelay.Core;
 
@@ -9,7 +10,18 @@ public sealed record NativeInboxCursor(long After, string? LastError = null);
 public sealed class ScopedInbox(SessionService sessions, WslBridge bridge, SqliteWorkStore store, ProjectJournal journal,
     SqliteDocuments<NativeInboxCursor> cursors, ScopedSessionContext context)
 {
+    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> refreshGates = new();
+
     public async Task<IReadOnlyList<string>> RefreshAsync(Guid projectId, Guid recipientId, Guid? sessionId, CancellationToken token)
+    {
+        // Imports share per-session cursors across participants. Serialize imports, not sends.
+        var gate = refreshGates.GetOrAdd(projectId, _ => new(1, 1));
+        await gate.WaitAsync(token);
+        try { return await RefreshCoreAsync(projectId, recipientId, sessionId, token); }
+        finally { gate.Release(); }
+    }
+
+    private async Task<IReadOnlyList<string>> RefreshCoreAsync(Guid projectId, Guid recipientId, Guid? sessionId, CancellationToken token)
     {
         // Bounded refresh. Per-session cursors advance only after Windows durably imports each page.
         var refreshKey = new Guid(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("inbox-refresh:" + projectId + ":" + recipientId)).AsSpan(0, 16));
