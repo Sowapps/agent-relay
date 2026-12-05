@@ -1,6 +1,8 @@
 """Qualify complete update without losing work or a retained WSL conversation."""
 
 import argparse
+from contextlib import contextmanager
+import ctypes
 from datetime import datetime
 from functools import partial
 import hashlib
@@ -15,7 +17,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from complete_update import invoke, recovery_updater
+from complete_update import UpdateFailure, invoke, recovery_updater
 from deployment import launch
 from host_identity import identity, resolve_host
 from portable_fixture import extract_verified, run
@@ -169,8 +171,25 @@ def wait_for(check, description, seconds=35):
     raise TimeoutError(description)
 
 
+@contextmanager
+def prevent_replacement(path):
+    """Keep a fixture file readable while blocking atomic replacement on Windows."""
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+                                   ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    kernel.CreateFileW.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.CreateFileW(str(path), 0, 3, None, 3, 0x80, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def qualify(baseline, candidate, output, distribution, linux_user, verify_native_retry=False, verify_approval_resume=False,
-            candidate_release=None, verify_detached_reply=False, verify_dormant_approval=False):
+            candidate_release=None, verify_detached_reply=False, verify_dormant_approval=False, verify_rollback=False):
     output.mkdir()
     installation = output / 'installation'
     data = installation / 'var/apps/agent-relay/default'
@@ -290,6 +309,38 @@ p=json.load(sys.stdin); root=pathlib.Path(p['path']); root.mkdir(mode=0o700)
                 approval = retained(first)
                 old_history = native_read(history_file)
                 assert warm in old_history
+
+                if verify_rollback:
+                    pointer = data / 'mcp-runtime.json'
+                    original_pointer = read(pointer)
+                    with prevent_replacement(pointer):
+                        try:
+                            update(updater, action='resume')
+                        except UpdateFailure as failure:
+                            failure_id = failure.error['diagnosticId']
+                        else:
+                            raise AssertionError('The fixture update published a locked runtime pointer.')
+
+                    def recover():
+                        step = update(updater, action='rollback')
+                        return step if step['phase'] == 'rolled_back' else None
+
+                    rolled_back = wait_for(recover, 'The fixture installation did not roll back', 95)
+                    assert rolled_back['id'] == prepared['id']
+                    assert read(pointer) == original_pointer
+                    assert update(updater, action='rollback')['phase'] == 'rolled_back'
+                    old_status = client.tool('get_connection_status', timeout=30)
+                    assert old_status['version'] == old_version and old_status['host']['connectionId'] == binding, old_status
+                    restored = call('get_session', {'session_id': session})['session']
+                    assert restored['id'] == session and restored['state'] == 'awaiting_approval', restored
+                    assert restored['nativeConversationId'] == initial['nativeId'], restored
+                    assert restored['runtime']['native']['generation'] == before_update['runtime']['native']['generation']
+                    assert completed(warm) == original and retained(first) == approval and native_read(history_file) == old_history
+                    result['rollback'] = {'transaction': rolled_back['id'], 'diagnosticId': failure_id,
+                                          'version': old_version, 'sameSessionAndApproval': True, 'sameHistory': True}
+                    prepared = update(candidate_runtime, action='prepare', candidate=candidate)
+                    assert prepared['phase'] == 'prepared', prepared
+                    updater = recovery_updater(data)
 
                 def finish():
                     step = update(updater, action='resume')
@@ -479,10 +530,11 @@ if __name__ == '__main__':
     parser.add_argument('--verify-approval-resume', action='store_true')
     parser.add_argument('--verify-detached-reply', action='store_true')
     parser.add_argument('--verify-dormant-approval', action='store_true')
+    parser.add_argument('--verify-rollback', action='store_true', help='Force a publication error on the fixture and verify rollback before a successful update')
     args = parser.parse_args()
     target = args.output.resolve()
     if not target.is_relative_to(Path(__file__).resolve().parents[4] / 'local/apps/agent-relay/qualification') or target.exists():
         parser.error('Select a new owned local qualification directory.')
     qualify(args.baseline.resolve(), args.candidate.resolve() if args.candidate else None, target, args.distribution, args.user,
             args.verify_native_retry, args.verify_approval_resume, args.candidate_release.resolve() if args.candidate_release else None,
-            args.verify_detached_reply, args.verify_dormant_approval)
+            args.verify_detached_reply, args.verify_dormant_approval, args.verify_rollback)
