@@ -32,7 +32,8 @@ public sealed class McpOperationRegistry
             throw new RelayException(registrations.Keys.Any(key => key.Item1 == invocation.OperationId)
                 ? "operation_revision_unsupported" : "operation_unknown", "Discover a supported operation revision before submitting work.", false);
         Validate(invocation.Arguments, registration.InputSchema);
-        return registration.Route(invocation.Arguments) with { CorrelationId = invocation.CallId };
+        try { return registration.Route(invocation.Arguments) with { CorrelationId = invocation.CallId }; }
+        catch (FormatException) { throw new RelayException("invalid_request", "An operation argument has an invalid format.", false); }
     }
 
     internal static void Validate(JsonElement value, JsonElement schema)

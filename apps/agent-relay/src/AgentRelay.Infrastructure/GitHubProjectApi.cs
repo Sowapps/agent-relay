@@ -25,6 +25,9 @@ internal sealed class GitHubProjectApi(HttpClient http, GitHubConnectorSettings 
         ? $"[Agent Relay {supervisor}] Résultat {settings.InboxIssue}-{key}"
         : $"[Agent Relay #{settings.InboxIssue}] Résultat {key}";
 
+    internal string OperationPullBody(string key, string report, Guid request) => report.Length <= 12_000 ? report
+        : $"<!-- agent-relay:{request:D} -->\n\n[Réponse complète du contrat](https://github.com/{settings.Repository}/blob/{Branch(key)}/{ReportPath(key)})";
+
     public async Task<string> PrepareAsync(CancellationToken token)
     {
         await DemandPrivateRepositoryAsync(token);
@@ -73,9 +76,13 @@ internal sealed class GitHubProjectApi(HttpClient http, GitHubConnectorSettings 
     {
         var result = await ReadAsync($"/contents/{ReportPath(id)}?ref={Uri.EscapeDataString(Branch(id))}", token, true);
         if (result.Missing) return null;
-        var content = Convert.FromBase64String(result.Body.GetProperty("content").GetString()!);
+        var metadata = result.Body;
+        var blob = metadata.GetProperty("sha").GetString()!;
+        if (metadata.TryGetProperty("encoding", out var encoding) && encoding.GetString() == "none")
+            metadata = (await ReadAsync("/git/blobs/" + Uri.EscapeDataString(blob), token)).Body;
+        var content = Convert.FromBase64String(metadata.GetProperty("content").GetString()!);
         if (!content.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(report))) throw new GitHubApiException("github_result_conflict");
-        return new(result.Body.GetProperty("sha").GetString()!);
+        return new(blob);
     }
 
     public async Task<GitHubFileProof> CreateFileAsync(string id, string report, CancellationToken token)

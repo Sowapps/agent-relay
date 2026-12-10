@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using AgentRelay.Core;
+using AgentRelay.Protocol;
 
 namespace AgentRelay.Infrastructure;
 
@@ -11,6 +12,7 @@ public sealed class GitHubProjectConnector
 {
     private readonly GitHubConnectorSettings settings;
     private readonly IGitHubProjectRelay relay;
+    private readonly IProjectOperationConnection operations;
     private readonly GitHubProjectApi github;
     private readonly GitHubTraffic traffic;
     private readonly TimeProvider clock;
@@ -21,12 +23,14 @@ public sealed class GitHubProjectConnector
     public GitHubProjectConnector(string data, GitHubConnectorSettings settings, HttpClient http)
         : this(data, settings, http, new GitHubProjectRelay(data, settings), TimeProvider.System) { }
 
-    internal GitHubProjectConnector(string data, GitHubConnectorSettings settings, HttpClient http, IGitHubProjectRelay relay, TimeProvider clock)
+    internal GitHubProjectConnector(string data, GitHubConnectorSettings settings, HttpClient http, IGitHubProjectRelay relay, TimeProvider clock,
+        IProjectOperationConnection? operations = null)
     {
         settings.Validate();
         RuntimePaths.DemandActive(data);
         this.settings = settings;
         this.relay = relay;
+        this.operations = operations ?? new PipeProjectOperationConnection(new(data, settings.ConnectionId));
         this.clock = clock;
         directory = Path.Combine(data, "github", settings.ProjectId.ToString("N"));
         statePath = Path.Combine(directory, "state.json");
@@ -148,6 +152,17 @@ public sealed class GitHubProjectConnector
     {
         var body = comment.Body?.TrimStart();
         if (body?.StartsWith('{') != true) return true;
+        if (ParseOperation(body) is { } operation)
+        {
+            if (!settings.AuthorIds.Contains(comment.AuthorId) || comment.Created != comment.Updated || !OperationEnabled(comment.Created))
+            {
+                Notice("github_operation_refused", commentId: comment.Id, request: settings.RequestId(operation.Id));
+                return true;
+            }
+            var operationHash = McpStableProtocol.HashJson(JsonSerializer.SerializeToElement(operation, RelayJson.Options));
+            return Claim(comment, operation.Id, new(comment.Id, comment.AuthorId, "operation:" + operationHash),
+                new(comment.Id, comment.AuthorId, settings.RequestId(operation.Id), null, Operation: operation, OperationAcceptedAt: comment.Created));
+        }
         var mandate = Parse(body);
         if (!settings.AuthorIds.Contains(comment.AuthorId) || comment.Created != comment.Updated || mandate is null ||
             mandate.Recipient is null && settings.SessionId == Guid.Empty || mandate.InReplyTo is not null && !settings.PublishInbox)
@@ -155,23 +170,32 @@ public sealed class GitHubProjectConnector
             Notice("github_mandate_refused", commentId: comment.Id);
             return true;
         }
+        var claim = new GitHubMandateClaim(comment.Id, comment.AuthorId,
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(mandate.Text))), mandate.Recipient, mandate.InReplyTo);
+        return Claim(comment, mandate.Id, claim, new(comment.Id, comment.AuthorId, settings.RequestId(mandate.Id), mandate.Text,
+            Recipient: mandate.Recipient, InReplyTo: mandate.InReplyTo));
+    }
+
+    private bool OperationEnabled(DateTimeOffset? acceptedAt) =>
+        settings.OperationsAcceptAfter is { } since && acceptedAt >= since;
+
+    private bool Claim(GitHubComment comment, Guid id, GitHubMandateClaim claim, GitHubJob job)
+    {
         if (state.Work.Any(job => job.CommentId == comment.Id)) return true;
         if (QueueFull)
         {
             Notice("github_queue_full", commentId: comment.Id);
             return false;
         }
-        var claimPath = Path.Combine(directory, "mandates", mandate.Id.ToString("N") + ".json");
+        var claimPath = Path.Combine(directory, "mandates", id.ToString("N") + ".json");
         RuntimePaths.DemandPrivatePath(claimPath);
-        var claim = new GitHubMandateClaim(comment.Id, comment.AuthorId,
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(mandate.Text))), mandate.Recipient, mandate.InReplyTo);
         if (File.Exists(claimPath))
         {
             var retained = GitHubStateFile.Read<GitHubMandateClaim>(claimPath);
             if (retained.Hash != claim.Hash || retained.AuthorId != claim.AuthorId || retained.Recipient != claim.Recipient ||
                 retained.InReplyTo != claim.InReplyTo)
             {
-                Notice("github_mandate_conflict", commentId: comment.Id, request: settings.RequestId(mandate.Id));
+                Notice("github_mandate_conflict", commentId: comment.Id, request: job.RequestId);
                 return true;
             }
             if (retained.CommentId != comment.Id) return true;
@@ -181,8 +205,25 @@ public sealed class GitHubProjectConnector
             Directory.CreateDirectory(Path.GetDirectoryName(claimPath)!);
             GitHubStateFile.Write(claimPath, claim);
         }
-        Keep(new(comment.Id, comment.AuthorId, settings.RequestId(mandate.Id), mandate.Text, Recipient: mandate.Recipient, InReplyTo: mandate.InReplyTo));
+        Keep(job);
         return true;
+    }
+
+    private static GitHubOperationMandate? ParseOperation(string body)
+    {
+        if (Encoding.UTF8.GetByteCount(body) > 60_000) return null;
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            if (json.RootElement.EnumerateObject().Select(property => property.Name).Order()
+                .SequenceEqual(["arguments", "id", "kind", "method", "version"]) &&
+                RelayJson.Deserialize<GitHubOperationMandate>(body) is { Version: 1, Kind: "agent-relay.operation" } operation &&
+                operation.Id != Guid.Empty && operation.Method is { Length: > 0 and <= 100 } &&
+                operation.Arguments.ValueKind == JsonValueKind.Object)
+                return operation;
+        }
+        catch (JsonException) { }
+        return null;
     }
 
     private static GitHubMandate? Parse(string body)
@@ -209,7 +250,8 @@ public sealed class GitHubProjectConnector
         try
         {
             if (job.Stage is "queued" or "submitting" or "observing")
-                job = await ObserveAsync(job, token);
+                job = job.Operation is { } operation
+                    ? await DispatchOperationAsync(job, operation, token) : await ObserveAsync(job, token);
             if (job.Stage == "publishing")
                 await PublishAsync(job, token);
         }
@@ -218,7 +260,7 @@ public sealed class GitHubProjectConnector
             var current = state.Work.Single(item => SameJob(item, job));
             if (current.Stage == "submitting" && error.EffectsPossible == false)
             {
-                if (error.Code is "busy" or "relay_admission" or "deployment_updating" or "connection_outdated")
+                if (IsTemporaryAdmissionFailure(error))
                     Keep(current with { Stage = "queued", NextObservation = Now.AddSeconds(settings.PollSeconds) });
                 else
                     Keep(Output(current, "refused", error.Code, null, false));
@@ -235,6 +277,50 @@ public sealed class GitHubProjectConnector
                 Keep(current with { Pending = "reconcile:" + pending[7..] });
             throw;
         }
+    }
+
+    private async Task<GitHubJob> DispatchOperationAsync(GitHubJob job, GitHubOperationMandate operation, CancellationToken token)
+    {
+        // A persisted intent without a reply is ambiguous even for operations without a business request ID.
+        if (job.Stage != "queued")
+            return Keep(OperationOutput(job, new RelayException("github_operation_unconfirmed",
+                "The operation may have reached Agent Relay. Inspect the session, project or retained request before submitting another operation.", true)));
+        try
+        {
+            if (!OperationEnabled(job.OperationAcceptedAt) || !settings.AuthorIds.Contains(job.AuthorId))
+                throw new RelayException("github_operation_refused", "The operation channel or author is no longer authorized.", false);
+            await github.DemandPrivateRepositoryAsync(token);
+            await relay.CheckScopeAsync(token);
+            var call = ProjectOperationCall.Resolve(operation.Method, operation.Arguments, operation.Id);
+            if ((call.Action.ProjectId ?? call.Action.Query?.ProjectId) is { } project && project != settings.ProjectId)
+                throw new RelayException("capability_denied", "This connector is scoped to a different project.", false);
+            job = Keep(job with { Stage = "submitting" });
+            var reply = await operations.DispatchAsync(call, token);
+            return Keep(OperationOutput(job, reply));
+        }
+        catch (RelayException error)
+        {
+            if (IsTemporaryAdmissionFailure(error) && job.MissingProofChecks < 3)
+            {
+                Notice(error.Code, job.CommentId, job.Stage, request: job.RequestId);
+                return Keep(job with { Stage = "queued", NextObservation = Now.AddSeconds(settings.PollSeconds),
+                    MissingProofChecks = job.MissingProofChecks + 1 });
+            }
+            return Keep(OperationOutput(job, error));
+        }
+    }
+
+    private static bool IsTemporaryAdmissionFailure(RelayException error) => error.EffectsPossible == false &&
+        error.Code is "busy" or "relay_admission" or "deployment_updating" or "connection_outdated";
+
+    private GitHubJob OperationOutput(GitHubJob job, RelayException error) =>
+        OperationOutput(job, new McpFailureEnvelope(McpErrors.Describe(error)), error.EffectsPossible == false ? "refused" : "unconfirmed");
+
+    private GitHubJob OperationOutput(GitHubJob job, object result, string outcome = "completed")
+    {
+        var report = Output(job, outcome, null, null, false).Report +
+            $"Appel : `{job.Operation!.Id:D}`.\n\nRéponse du contrat :\n\n    {RelayJson.Serialize(result)}\n";
+        return job with { Stage = "publishing", Outcome = outcome, Report = report, NextObservation = null };
     }
 
     private async Task<GitHubJob> ObserveAsync(GitHubJob job, CancellationToken token)
@@ -290,7 +376,7 @@ public sealed class GitHubProjectConnector
         var key = job.CommentId is { } comment ? comment.ToString(CultureInfo.InvariantCulture) + (job.Attention ? "-attention" : "") : $"message-{job.RequestId:N}";
         var sha = job.BaseSha ?? state.BaseSha!;
         // Detailed output needs a fresh privacy check before sending data outside the relay.
-        if (job.CommentId is null || settings.PublishReply && job.Report!.Contains("Résultat (donnée de l’agent) :", StringComparison.Ordinal))
+        if (job.Operation is not null || job.CommentId is null || settings.PublishReply && job.Report!.Contains("Résultat (donnée de l’agent) :", StringComparison.Ordinal))
             await github.DemandPrivateRepositoryAsync(token);
         if (!job.BranchReady)
         {
@@ -321,20 +407,22 @@ public sealed class GitHubProjectConnector
             job = Keep(job with { File = proof, Pending = null, MissingProofChecks = 0 });
         }
         long? pr;
+        var pullBody = job.Operation is not null ? github.OperationPullBody(key, job.Report!, job.RequestId) : job.Report!;
         if (job.Pending is not null)
         {
-            pr = await github.FindPullAsync(key, job.Report!, token);
+            pr = await github.FindPullAsync(key, pullBody, token);
             if (pr is null) { Unconfirmed(job); return; }
         }
         else
         {
             job = Keep(job with { Pending = "intent:pull" });
-            pr = await github.CreatePullAsync(key, job.Report!, token);
+            pr = await github.CreatePullAsync(key, pullBody, token);
         }
         Keep(job.Attention
             ? job with { Stage = "observing", AttentionPublished = true, Attention = false, Pending = null, PullRequest = pr,
                 BaseSha = null, BranchReady = false, File = null, Report = null, NextObservation = Now.AddSeconds(settings.PollSeconds) }
-            : job with { Stage = "done", Pending = null, PullRequest = pr, Report = null, NextObservation = null });
+            : job with { Stage = "done", Pending = null, PullRequest = pr, Report = null, NextObservation = null,
+                Operation = null, OperationAcceptedAt = null });
     }
 
     private void Unconfirmed(GitHubJob job)

@@ -81,18 +81,15 @@ public static class McpFacade
             var name = parameters.GetProperty("name").GetString()!;
             var arguments = parameters.TryGetProperty("arguments", out var supplied) ? supplied : JsonSerializer.SerializeToElement(new { });
             McpToolCatalog.Registration? tool = null;
-            ProjectAction? action = null;
+            ProjectOperationCall? operation = null;
             if (stableSurface)
             {
-                try { McpStableProtocol.Validate(name, arguments); }
-                catch (McpProtocolException error) { throw new RelayException(error.Code, error.Message, false); }
-                action = name switch
+                if (name == "get_connection_status")
                 {
-                    "invoke_operation" => McpToolCatalog.ResolveOperation(McpStableProtocol.Invocation(arguments)),
-                    "get_result" => McpToolCatalog.ResolveOperation(new(Guid.NewGuid(), "get_result", 1, arguments)),
-                    "discover_operations" => new("configuration"),
-                    _ => null
-                };
+                    try { McpStableProtocol.Validate(name, arguments); }
+                    catch (McpProtocolException error) { throw new RelayException(error.Code, error.Message, false); }
+                }
+                else operation = ProjectOperationCall.Resolve(name, arguments, Guid.NewGuid());
             }
             else tool = McpToolCatalog.Resolve(name, arguments);
             if (connectionId is null || connectionId == Guid.Empty) throw new RelayException("authentication_required", "An explicit participant connection is required.", effectsPossible: false);
@@ -125,10 +122,8 @@ public static class McpFacade
             }
             if (!stableSurface && parameters.TryGetProperty("_meta", out var brokerMeta) && brokerMeta.TryGetProperty("agentRelayContract", out _) && catalog != identity.ContractHash && !tool!.AllowStaleCatalog)
                 throw new RelayException("client_catalog_outdated", "This client has not loaded the current relay tools. Reload its MCP connection before submitting work.", effectsPossible: false);
-            action ??= tool!.Route!(new(arguments));
-            var response = (await client.RequestRawAsync(new("project", ProjectAction: action, AccessToken: secret), CancellationToken.None)).GetProperty("project").Clone();
-            if (stableSurface && name == "discover_operations") return Content(Discover(arguments, response));
-            return new { structuredContent = response, content = new[] { new { type = "text", text = RelayJson.Serialize(response) } } };
+            operation ??= new(tool!.Route!(new(arguments)));
+            return Content(await new PipeProjectOperationConnection(client, secret).DispatchAsync(operation, CancellationToken.None));
         }
         catch (Exception error)
         { return McpErrors.Result(error, McpDiagnostics.Record(data, error)); }
@@ -136,25 +131,4 @@ public static class McpFacade
 
     private static object Content(object value) => new { structuredContent = value, content = new[] { new { type = "text", text = RelayJson.Serialize(value) } } };
 
-    internal static object Discover(JsonElement arguments, JsonElement reply)
-    {
-        var hash = McpToolCatalog.OperationsHash;
-        var cursor = arguments.TryGetProperty("cursor", out var offset) ? offset.GetInt32() : 0;
-        if (arguments.TryGetProperty("registry_hash", out var supplied) && supplied.GetString() != hash ||
-            cursor > 0 && !arguments.TryGetProperty("registry_hash", out _))
-            throw new RelayException("operation_registry_changed", "Restart operation discovery from cursor zero with the current registry hash.", false);
-        var configuration = reply.GetProperty("configuration").Deserialize<ProjectConfiguration>(RelayJson.Options)!;
-        if (arguments.TryGetProperty("project_id", out var project))
-        {
-            var id = project.GetGuid();
-            if (!configuration.Projects.Any(item => item.Id == id)) throw new RelayException("capability_denied", "The selected project is not visible to this connection.", false);
-            var members = configuration.Memberships.Where(item => item.ProjectId == id).ToArray();
-            configuration = configuration with { Projects = configuration.Projects.Where(item => item.Id == id).ToArray(), Memberships = members,
-                Workspaces = configuration.Workspaces.Where(item => members.SelectMany(member => member.Workspaces).Any(access => access.WorkspaceId == item.Id)).ToArray() };
-        }
-        var limit = arguments.TryGetProperty("limit", out var count) ? count.GetInt32() : 50;
-        var operations = McpToolCatalog.Operations.Skip(cursor).Take(limit).ToArray();
-        int? next = cursor + operations.Length < McpToolCatalog.Operations.Count ? cursor + operations.Length : null;
-        return new { registryHash = hash, operations, nextCursor = next, context = configuration };
-    }
 }

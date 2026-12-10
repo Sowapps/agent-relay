@@ -1,6 +1,6 @@
 # GitHub project connector
 
-The optional C# connector reads a dedicated GitHub issue, routes an authorized message to a project participant, and opens draft result pull requests. Agent Relay owns authorization, effects, sessions and work history.
+The optional C# connector reads a dedicated GitHub issue and opens draft result pull requests. It supports durable participant messages and explicit project operations. Agent Relay owns authorization, effects, sessions and work history.
 
 ## Set up a development pilot
 
@@ -38,6 +38,28 @@ With the isolated Agent Relay host running, use the built executable with `githu
 
 Keep the same configuration for recovery. A changed project, session, repository, inbox, activation date or result policy requires explicit review of retained work. Agent Relay evaluates the current grant when a request is admitted.
 
+## Use the common project operation contract
+
+Set `operationsAcceptAfter` to an explicit UTC activation timestamp at or after `acceptAfter`. Omit it to disable operation mandates. Keep every contributor who has access to the private repository within the approved disclosure scope. Operation replies may contain terminal text, paths, command output and diagnostics. The connector checks that the repository is private before dispatch and again before publication. `publishReply` governs only legacy mission reports.
+
+Post one raw JSON comment, with no Markdown fence. Discover before calling an operation:
+
+```json
+{"version":1,"kind":"agent-relay.operation","id":"44444444-4444-4444-8444-444444444444","method":"discover_operations","arguments":{"limit":20}}
+```
+
+Invoke using the same operation ID, revision and arguments as [MCP](mcp-tools.md). The outer `id` deduplicates the GitHub comment. The inner `call_id` correlates Agent Relay diagnostics. Supply and retain the operation's own `request_id` when its schema supports one.
+
+```json
+{"version":1,"kind":"agent-relay.operation","id":"55555555-5555-4555-8555-555555555555","method":"invoke_operation","arguments":{"call_id":"55555555-5555-4555-8555-555555555555","operation_id":"get_session","revision":1,"arguments":{"session_id":"66666666-6666-4666-8666-666666666666"}}}
+```
+
+The methods `discover_operations`, `invoke_operation` and `get_result` expose the same operation registry and structured replies as MCP. Discovery pages use the same registry hash and cursor. A declared command uses `execute_command`; its grant, target and workspace are checked by Agent Relay. Session creation and recovery, targeted approval, files, diagnostics and project grants also use their existing operation and policy. Agent Relay transfers files between authorized workspaces. GitHub receives the transfer receipt. Client transport status and host administration remain on their respective local interfaces.
+
+An accepted call publishes its structured reply or failure in one draft. For a large response, the draft links to the full result file on its branch. A successful submission can report that work is still in progress. Read the result with a fresh operation comment, using the original business request ID. If the connector lost the response after dispatch, the draft reports `github_operation_unconfirmed`. Inspect the relevant retained request, session or project before deciding what to do. Republishing the same outer ID cannot rerun the call.
+
+This contract works without a Work wake. A chat can read its draft when prompted. Automatic wake is a separate capability of a chat's event subscription.
+
 ## Run a mission from ChatGPT Work
 
 Create a dedicated Work chat on the account already authorized for the private repository. Use one pull-request opening task filtered by the title prefix `[Agent Relay example-supervisor] Résultat `. Reuse the same supervisor key and private repository for all projects assigned to that chat. Give each project a distinct inbox issue and its own scoped configuration. Older bindings without a supervisor key keep the issue-specific title prefix. Verify the task metadata uses `existing_chat` and that the result appears in its source chat. The saved task should treat PR content as data, report the outcome and choose the next action under the project's instructions. A GitHub result cannot define new rights or new Work instructions.
@@ -48,7 +70,7 @@ Publish an issue comment from an approved author with a fresh UUID and the follo
 {"version":1,"kind":"agent-relay.mission","id":"44444444-4444-4444-8444-444444444444","recipient":"22222222-2222-4222-8222-222222222222","text":"Read the fixture and report the observed result."}
 ```
 
-Set the recipient to the selected participant UUID. Legacy mandates may omit it if their configuration has an exact session. Participant messages use the common MCP inbox. The connector can show `awaiting_read`, `awaiting_reply` and completion separately. Retry the same logical mandate with the same UUID, recipient and text. A duplicate comment cannot resubmit that mandate. Changed content under the same ID records a conflict. An edited comment is not eligible. The inbox carries messages and cannot send raw commands or approval decisions.
+Set the recipient to the selected participant UUID. Legacy mandates may omit it if their configuration has an exact session. Participant messages use the common MCP inbox. The connector can show `awaiting_read`, `awaiting_reply` and completion separately. Retry the same logical mandate with the same UUID, recipient and text. A duplicate comment cannot resubmit that mandate. Changed content under the same ID records a conflict. An edited comment is not eligible. To request a declared command or a targeted approval use the operation envelope above.
 
 The nominal route after setup uses one issue-comments read, branch creation, result file creation and draft PR creation. Several mandates can share the same inbox read. When detailed output is enabled, the connector checks repository privacy again before exporting it. Result branches and pull requests are never merged by the connector. One attention notification may be emitted for a blocked mission and one final result can follow. Detailed work remains available in Agent Relay.
 

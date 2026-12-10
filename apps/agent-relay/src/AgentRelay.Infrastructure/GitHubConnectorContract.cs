@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using AgentRelay.Core;
 
@@ -7,13 +8,15 @@ namespace AgentRelay.Infrastructure;
 
 public sealed record GitHubConnectorSettings(Guid ProjectId, Guid SessionId, Guid ConnectionId,
     string Repository, long InboxIssue, string BaseBranch, long[] AuthorIds, DateTimeOffset AcceptAfter,
-    int PollSeconds = 60, bool PublishReply = false, int MaximumCallsPerMinute = 20, string? SupervisorKey = null, bool PublishInbox = false)
+    int PollSeconds = 60, bool PublishReply = false, int MaximumCallsPerMinute = 20, string? SupervisorKey = null, bool PublishInbox = false,
+    DateTimeOffset? OperationsAcceptAfter = null)
 {
     internal void Validate()
     {
         if (ProjectId == Guid.Empty || ConnectionId == Guid.Empty || InboxIssue < 1 ||
             AuthorIds is null || AuthorIds.Length == 0 || AuthorIds.Any(id => id <= 0) || AcceptAfter == default ||
             PollSeconds is < 30 or > 3600 || MaximumCallsPerMinute is < 5 or > 60 ||
+            OperationsAcceptAfter is { } start && start < AcceptAfter ||
             !Regex.IsMatch(Repository ?? "", @"\A[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\z") ||
             !Regex.IsMatch(BaseBranch ?? "", @"\A[A-Za-z0-9][A-Za-z0-9_-]{0,95}\z") ||
             SupervisorKey is { } supervisor && !Regex.IsMatch(supervisor, @"\A[a-z0-9][a-z0-9-]{0,39}\z"))
@@ -32,12 +35,14 @@ public sealed record GitHubConnectorSettings(Guid ProjectId, Guid SessionId, Gui
 }
 
 internal sealed record GitHubMandate(int Version, string Kind, Guid Id, string Text, Guid? Recipient = null, Guid? InReplyTo = null);
+internal sealed record GitHubOperationMandate(int Version, string Kind, Guid Id, string Method, JsonElement Arguments);
 internal sealed record GitHubMandateClaim(long CommentId, long AuthorId, string Hash, Guid? Recipient = null, Guid? InReplyTo = null);
 internal sealed record GitHubComment(long Id, long AuthorId, DateTimeOffset Created, DateTimeOffset Updated, string? Body);
 internal sealed record GitHubJob(long? CommentId, long AuthorId, Guid RequestId, string? Text, string Stage = "queued", string? Pending = null,
     string? BaseSha = null, GitHubFileProof? File = null, long? PullRequest = null, string? Report = null, string? Outcome = null,
     DateTimeOffset? NextObservation = null, bool AttentionPublished = false, bool Attention = false, bool BranchReady = false,
-    int MissingProofChecks = 0, Guid? Recipient = null, Guid? InReplyTo = null);
+    int MissingProofChecks = 0, Guid? Recipient = null, Guid? InReplyTo = null, GitHubOperationMandate? Operation = null,
+    DateTimeOffset? OperationAcceptedAt = null);
 internal sealed record GitHubFileProof(string BlobSha, string? CommitSha = null);
 internal sealed record GitHubHealth(string Code, DateTimeOffset At, DateTimeOffset? RetryAt = null,
     int? HttpStatus = null, long? CommentId = null, string? Stage = null, Guid? RequestId = null);

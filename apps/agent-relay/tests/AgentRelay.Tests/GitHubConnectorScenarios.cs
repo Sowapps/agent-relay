@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using AgentRelay.Core;
 using AgentRelay.Infrastructure;
+using AgentRelay.Protocol;
 
 internal static class GitHubConnectorScenarios
 {
@@ -16,7 +17,91 @@ internal static class GitHubConnectorScenarios
         await AttentionAsync(Path.Combine(data, "attention"));
         await BurstAsync(Path.Combine(data, "burst"));
         await ScopedHostAsync(Path.Combine(data, "scoped-host"));
+        await ProjectOperationsAsync(Path.Combine(data, "project-operations"));
         Console.WriteLine("GITHUB_CONNECTOR=PASS nominal=4 duplicateWrites=0 lostResponsePullWrites=1 rateLimitShared=true burstPeak=20 attentionThenFinal=true scopedPipe=true");
+    }
+
+    private static async Task ProjectOperationsAsync(string data)
+    {
+        await DesignScenarios.Seed(data);
+        using var config = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(data, "design-fixture.json")));
+        var fixture = config.RootElement;
+        var project = fixture.GetProperty("project").GetGuid();
+        var session = fixture.GetProperty("session").GetGuid();
+        var connection = fixture.GetProperty("connection").GetGuid();
+        var clock = new Clock();
+        var settings = new GitHubConnectorSettings(project, Guid.Empty, connection, "Sowapps/agent-relay", 1, "main", [42],
+            clock.GetUtcNow(), OperationsAcceptAfter: clock.GetUtcNow());
+        var remote = new Remote();
+        using var http = new HttpClient(remote) { BaseAddress = new("https://api.github.com/") };
+        await using var host = RelayRuntime.Start(data, _ => { });
+        var relay = new GitHubProjectRelay(data, settings);
+        var operations = new PipeProjectOperationConnection(new(data, connection));
+        var lost = new LostOperationReply(operations);
+        var token = CancellationToken.None;
+        long comment = 0;
+        GitHubProjectConnector Connector(IProjectOperationConnection? implementation = null) =>
+            new(data, settings, http, relay, clock, implementation);
+        void Comment(Guid id, string method, object arguments, long author = 42)
+        {
+            clock.Advance(61);
+            remote.Comments.Add(new { id = ++comment, user = new { id = author }, created_at = clock.GetUtcNow(), updated_at = clock.GetUtcNow(),
+                body = RelayJson.Serialize(new { version = 1, kind = "agent-relay.operation", id, method, arguments }) });
+        }
+        static object Invocation(string name, object arguments, int revision = 1) =>
+            new { call_id = Guid.NewGuid(), operation_id = name, revision, arguments };
+        static JsonElement Json(object input) => JsonSerializer.SerializeToElement(input, RelayJson.Options);
+        JsonElement Reply() => JsonDocument.Parse(remote.LastReport!.Split("Réponse du contrat :\n\n    ")[1]).RootElement.Clone();
+
+        var discovery = new { project_id = project, limit = 100 };
+        Comment(Guid.NewGuid(), "discover_operations", discovery);
+        await Connector().TickAsync(false, token);
+        var catalog = Reply();
+        var direct = await operations.DispatchAsync(ProjectOperationCall.Resolve("discover_operations", Json(discovery), Guid.NewGuid()), token);
+        Check(McpStableProtocol.HashJson(catalog) == McpStableProtocol.HashJson(direct), "GitHub discovery has the same schemas and scoped context");
+
+        var id = Guid.NewGuid();
+        var rename = Invocation("rename_session", new { session_id = session, name = "GitHub contract fixture" });
+        Comment(id, "invoke_operation", rename);
+        await Connector().TickAsync(false, token);
+        Check(Reply().GetProperty("session").GetProperty("name").GetString() == "GitHub contract fixture", "GitHub operates on the real retained session");
+        var published = remote.PullWrites;
+        Comment(id, "invoke_operation", rename);
+        await Connector().TickAsync(false, token);
+        Check(remote.PullWrites == published, "duplicate operation does not publish or execute again");
+
+        Comment(Guid.NewGuid(), "invoke_operation", Invocation("list_sessions", new { project_id = Guid.NewGuid() }));
+        await Connector().TickAsync(false, token);
+        Check(Reply().GetProperty("error").GetProperty("code").GetString() == "capability_denied", "different project refused");
+        Comment(Guid.NewGuid(), "invoke_operation", Invocation("rename_session", new { session_id = session, name = "Should not apply" }, 999));
+        await Connector().TickAsync(false, token);
+        Check(Reply().GetProperty("error").GetProperty("code").GetString() == "operation_revision_unsupported", "unchanged revision validation");
+        Comment(Guid.NewGuid(), "invoke_operation", Invocation("get_session", new { session_id = Guid.NewGuid() }), author: 99);
+        published = remote.PullWrites;
+        await Connector().TickAsync(false, token);
+        Check(remote.PullWrites == published, "untrusted authors receive no export");
+
+        Comment(Guid.NewGuid(), "invoke_operation", Invocation("rename_session", new { session_id = session, name = "Retained after interruption" }));
+        try { await Connector(lost).TickAsync(false, token); throw new InvalidOperationException("The response was not interrupted."); }
+        catch (OperationCanceledException) { }
+        await Connector(lost).TickAsync(false, token);
+        Check(lost.Calls == 1 && Reply().GetProperty("error").GetProperty("code").GetString() == "github_operation_unconfirmed",
+            "interruption after dispatch exposes uncertainty and does not replay");
+        var sessionRead = await operations.DispatchAsync(ProjectOperationCall.Resolve("invoke_operation",
+            Json(Invocation("get_session", new { session_id = session })), Guid.NewGuid()), token);
+        Check(sessionRead.GetProperty("session").GetProperty("name").GetString() == "Retained after interruption",
+            "normal read can reconcile the applied operation");
+    }
+
+    private sealed class LostOperationReply(IProjectOperationConnection connection) : IProjectOperationConnection
+    {
+        public int Calls { get; private set; }
+        public async Task<JsonElement> DispatchAsync(ProjectOperationCall call, CancellationToken token)
+        {
+            Calls++;
+            await connection.DispatchAsync(call, token);
+            throw new OperationCanceledException("Synthetic interruption before the connector stores the response.");
+        }
     }
 
     private static async Task NominalAsync(string data)
@@ -230,6 +315,7 @@ internal static class GitHubConnectorScenarios
         public int PullWrites => Calls.Count(call => call.Method == "POST" && call.Path.EndsWith("/pulls", StringComparison.Ordinal));
         public bool DropPullReply { get; set; }
         public bool RateLimitBranch { get; set; }
+        public string? LastReport { get; private set; }
         private object? pull;
         private const string Root = "/repos/Sowapps/agent-relay";
 
@@ -256,7 +342,12 @@ internal static class GitHubConnectorScenarios
                 }
                 return Json(new { ok = true }, HttpStatusCode.Created);
             }
-            if (request.Method == HttpMethod.Put) return Json(new { content = new { sha = "report" }, commit = new { sha = "commit" } }, HttpStatusCode.Created);
+            if (request.Method == HttpMethod.Put)
+            {
+                using var packet = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+                LastReport = Encoding.UTF8.GetString(Convert.FromBase64String(packet.RootElement.GetProperty("content").GetString()!));
+                return Json(new { content = new { sha = "report" }, commit = new { sha = "commit" } }, HttpStatusCode.Created);
+            }
             if (path == Root + "/pulls")
             {
                 using var packet = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
