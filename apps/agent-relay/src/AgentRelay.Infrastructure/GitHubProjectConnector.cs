@@ -72,7 +72,8 @@ public sealed class GitHubProjectConnector
             if (state.BaseSha is null || checkOnly)
             {
                 await relay.CheckScopeAsync(token);
-                Save(state with { BaseSha = await github.PrepareAsync(token) });
+                var baseSha = await github.PrepareAsync(token);
+                Save(state with { BaseSha = baseSha });
             }
             if (checkOnly) { Save(state with { LastSuccess = Now }); return; }
             if ((state.NextFetch <= Now || state.NextFetch is null) && !QueueFull)

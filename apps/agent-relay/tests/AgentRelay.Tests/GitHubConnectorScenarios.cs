@@ -24,6 +24,7 @@ internal static class GitHubConnectorScenarios
         var fixture = new Fixture(data);
         await fixture.TickAsync();
         Check(fixture.Remote.Calls.Count == 4, "configuration and first empty inbox");
+        Check(fixture.Status().GetProperty("httpRequests").GetInt64() == 4, "setup requests remain in the durable counter");
         fixture.Remote.Calls.Clear();
         fixture.Clock.Advance(60);
         fixture.Comment(10, author: 99);
