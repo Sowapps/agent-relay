@@ -14,6 +14,7 @@
 
 - [Complete bootstrap and administration](bootstrap.md): no-context setup/deployment, additive project example, scoped connection and human UI guidance.
 
+- [GitHub project connector](github-connector.md) — Configure a scoped issue inbox, inspect results and recover interrupted publication.
 - [Agent MCP quickstart](agent-quickstart.md): first-call workflow without prior project knowledge; also served as an MCP resource.
 - [MCP tool reference](mcp-tools.md): required/optional arguments, pages, bounds and one-tool native message endpoint.
 

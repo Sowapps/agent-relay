@@ -11,7 +11,7 @@ internal static class Program
         try
         {
             var options = LaunchOptions.Parse(arguments);
-            if (options.Mode is "mcp" or "mcp-worker" or "mcp-stable-worker" or "mcp-contract" or "mcp-operations" or "portable-layout" or "startup-entry" or "maintenance-idle" or "wsl-maintenance" or "installation-update" or "mcp-connections")
+            if (options.Mode is "mcp" or "mcp-worker" or "mcp-stable-worker" or "mcp-contract" or "mcp-operations" or "portable-layout" or "startup-entry" or "maintenance-idle" or "wsl-maintenance" or "installation-update" or "mcp-connections" or "github-connector")
             {
                 Console.InputEncoding = new System.Text.UTF8Encoding(false);
                 Console.OutputEncoding = new System.Text.UTF8Encoding(false);
@@ -41,6 +41,7 @@ internal static class Program
 
     private static async Task<int> RunClientAsync(LaunchOptions options)
     {
+        if (options.Mode == "github-connector") return await GitHubConnectorCommand.RunAsync(options);
         if (options.Mode == "mcp-connections")
         {
             var query = options.InputFile is null ? new McpConnectionQuery()
