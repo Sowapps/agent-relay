@@ -75,7 +75,7 @@ public sealed class GitHubProjectConnector
                 Save(state with { BaseSha = await github.PrepareAsync(token) });
             }
             if (checkOnly) { Save(state with { LastSuccess = Now }); return; }
-            if ((state.NextFetch <= Now || state.NextFetch is null) && state.Work.Count(job => job.Stage != "done") < 250)
+            if ((state.NextFetch <= Now || state.NextFetch is null) && !QueueFull)
             {
                 await relay.CheckScopeAsync(token);
                 await ReceiveAsync(token);
@@ -98,6 +98,7 @@ public sealed class GitHubProjectConnector
     }
 
     private DateTimeOffset Now => clock.GetUtcNow();
+    private bool QueueFull => state.Work.Count(job => job.Stage is not ("done" or "needs_review")) >= 250;
 
     private async Task ReceiveAsync(CancellationToken token)
     {
@@ -111,7 +112,7 @@ public sealed class GitHubProjectConnector
                 // Commit the mandate before acknowledging its cursor. Re-reading after a crash is safe.
                 Save(state with { Cursor = comment.Id, Since = comment.Created > state.Since ? comment.Created : state.Since, ETag = null });
             }
-            if (!more || state.Work.Count(job => job.Stage != "done") >= 250)
+            if (!more || QueueFull)
             {
                 Save(state with { ETag = page == 1 && !more && state.Since == querySince ? etag : null });
                 break;
@@ -131,7 +132,7 @@ public sealed class GitHubProjectConnector
             return true;
         }
         if (state.Work.Any(job => job.CommentId == comment.Id)) return true;
-        if (state.Work.Count(job => job.Stage != "done") >= 250)
+        if (QueueFull)
         {
             Notice("github_queue_full", commentId: comment.Id);
             return false;

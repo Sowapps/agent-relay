@@ -103,6 +103,27 @@ internal static class GitHubConnectorScenarios
             throw new InvalidOperationException("Cross-project connector accepted.");
         }
         catch (RelayException exception) when (exception.Code == "github_scope_mismatch") { }
+
+        var configuration = new ProjectSettingsStore(data).Load();
+        var scope = new OperationScope(project, configuration.Endpoints[0].Id, configuration.Endpoints[1].Id,
+            configuration.Workspaces[0].Id);
+        var request = new WorkRequest(settings.RequestId(Guid.NewGuid()), configuration.Endpoints[1].Id.ToString("D"),
+            "message", "Fixture only", SessionId: session, Scope: scope);
+        var now = DateTimeOffset.UtcNow;
+        var store = new SqliteWorkStore(new RelayDatabase(data));
+        await store.SaveAsync(new(request, "completed", now, now, new("fixture", "correlated retained proof")), CancellationToken.None);
+        var saved = Path.Combine(data, "github", project.ToString("N"));
+        Directory.CreateDirectory(saved);
+        GitHubStateFile.Write(Path.Combine(saved, "state.json"), new GitHubState(settings.Fingerprint, settings.AcceptAfter,
+            Jobs: [new(71, 42, request.Id, null, Stage: "submitting")]));
+        var remote = new Remote();
+        using var http = new HttpClient(remote) { BaseAddress = new("https://api.github.com/") };
+        var connector = new GitHubProjectConnector(data, settings, http);
+        await connector.TickAsync(false, CancellationToken.None);
+        var status = JsonSerializer.SerializeToElement(connector.Status(), RelayJson.Options);
+        var job = status.GetProperty("recent")[0];
+        Check(job.GetProperty("requestId").GetGuid() == request.Id && job.GetProperty("stage").GetString() == "done" &&
+            job.GetProperty("pullRequest").GetInt64() == 21 && remote.PullWrites == 1, "retained Relay result published through the scoped pipe");
     }
 
     private static async Task AttentionAsync(string data)
