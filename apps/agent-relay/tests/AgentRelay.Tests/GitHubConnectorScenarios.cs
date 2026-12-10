@@ -14,8 +14,9 @@ internal static class GitHubConnectorScenarios
         await RecoveryAsync(Path.Combine(data, "recovery"));
         await SharedThrottleAsync(Path.Combine(data, "throttle"));
         await AttentionAsync(Path.Combine(data, "attention"));
+        await BurstAsync(Path.Combine(data, "burst"));
         await ScopedHostAsync(Path.Combine(data, "scoped-host"));
-        Console.WriteLine("GITHUB_CONNECTOR=PASS nominal=4 duplicateWrites=0 lostResponsePullWrites=1 rateLimitShared=true attentionThenFinal=true scopedPipe=true");
+        Console.WriteLine("GITHUB_CONNECTOR=PASS nominal=4 duplicateWrites=0 lostResponsePullWrites=1 rateLimitShared=true burstPeak=20 attentionThenFinal=true scopedPipe=true");
     }
 
     private static async Task NominalAsync(string data)
@@ -118,6 +119,21 @@ internal static class GitHubConnectorScenarios
         fixture.Clock.Advance(60);
         await fixture.TickAsync();
         Check(fixture.Remote.PullWrites == 2 && fixture.Relay.Dispatches == 1, "one final result follows attention without redispatch");
+    }
+
+    private static async Task BurstAsync(string data)
+    {
+        var fixture = new Fixture(data);
+        await fixture.TickAsync();
+        fixture.Clock.Advance(60);
+        fixture.Remote.Calls.Clear();
+        for (var index = 0; index < 7; index++) fixture.Comment(100 + index);
+        await fixture.TickAsync();
+        Check(fixture.Remote.Calls.Count == 20 && fixture.Remote.PullWrites == 6, "burst stops at the local ceiling");
+        Check(fixture.Status().GetProperty("health").GetProperty("code").GetString() == "github_traffic_budget", "local budget explains deferral");
+        fixture.Clock.Advance(60);
+        await fixture.TickAsync();
+        Check(fixture.Remote.PullWrites == 7 && fixture.Relay.Dispatches == 7, "the seventh result resumes without replay");
     }
 
     private static void Check(bool condition, string message)
