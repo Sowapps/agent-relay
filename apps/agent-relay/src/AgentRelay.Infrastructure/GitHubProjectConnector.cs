@@ -47,7 +47,7 @@ public sealed class GitHubProjectConnector
             PendingWork = saved.Work.Count(job => job.Stage != "done"),
             Recent = saved.Work.TakeLast(25).Select(job => new
             {
-                job.CommentId, job.RequestId, job.Stage, job.Pending, job.NextObservation, job.Outcome, job.PullRequest,
+                job.CommentId, job.RequestId, job.Recipient, job.Stage, job.Pending, job.NextObservation, job.Outcome, job.PullRequest,
                 job.AttentionPublished, job.File
             })
         };
@@ -127,7 +127,8 @@ public sealed class GitHubProjectConnector
         var body = comment.Body?.TrimStart();
         if (body?.StartsWith('{') != true) return true;
         var mandate = Parse(body);
-        if (!settings.AuthorIds.Contains(comment.AuthorId) || comment.Created != comment.Updated || mandate is null)
+        if (!settings.AuthorIds.Contains(comment.AuthorId) || comment.Created != comment.Updated || mandate is null ||
+            mandate.Recipient is null && settings.SessionId == Guid.Empty)
         {
             Notice("github_mandate_refused", commentId: comment.Id);
             return true;
@@ -141,11 +142,11 @@ public sealed class GitHubProjectConnector
         var claimPath = Path.Combine(directory, "mandates", mandate.Id.ToString("N") + ".json");
         RuntimePaths.DemandPrivatePath(claimPath);
         var claim = new GitHubMandateClaim(comment.Id, comment.AuthorId,
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(mandate.Text))));
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(mandate.Text))), mandate.Recipient);
         if (File.Exists(claimPath))
         {
             var retained = GitHubStateFile.Read<GitHubMandateClaim>(claimPath);
-            if (retained.Hash != claim.Hash || retained.AuthorId != claim.AuthorId)
+            if (retained.Hash != claim.Hash || retained.AuthorId != claim.AuthorId || retained.Recipient != claim.Recipient)
             {
                 Notice("github_mandate_conflict", commentId: comment.Id, request: settings.RequestId(mandate.Id));
                 return true;
@@ -157,7 +158,7 @@ public sealed class GitHubProjectConnector
             Directory.CreateDirectory(Path.GetDirectoryName(claimPath)!);
             GitHubStateFile.Write(claimPath, claim);
         }
-        Keep(new(comment.Id, comment.AuthorId, settings.RequestId(mandate.Id), mandate.Text));
+        Keep(new(comment.Id, comment.AuthorId, settings.RequestId(mandate.Id), mandate.Text, Recipient: mandate.Recipient));
         return true;
     }
 
@@ -168,9 +169,11 @@ public sealed class GitHubProjectConnector
         {
             using var json = JsonDocument.Parse(body);
             var properties = json.RootElement.EnumerateObject().Select(property => property.Name).Order().ToArray();
-            if (!properties.SequenceEqual(["id", "kind", "text", "version"])) return null;
+            if (!properties.SequenceEqual(["id", "kind", "text", "version"]) &&
+                !properties.SequenceEqual(["id", "kind", "recipient", "text", "version"])) return null;
             var mandate = RelayJson.Deserialize<GitHubMandate>(body);
             return mandate.Version == 1 && mandate.Kind == "agent-relay.mission" && mandate.Id != Guid.Empty &&
+                mandate.Recipient != Guid.Empty &&
                 !string.IsNullOrWhiteSpace(mandate.Text) && mandate.Text.Length <= 8000 ? mandate : null;
         }
         catch (JsonException) { return null; }
@@ -211,27 +214,27 @@ public sealed class GitHubProjectConnector
 
     private async Task<GitHubJob> ObserveAsync(GitHubJob job, CancellationToken token)
     {
-        WorkRecord? work;
+        GitHubDelivery? work;
         if (job.Stage == "queued")
         {
             if (!settings.AuthorIds.Contains(job.AuthorId))
                 return Keep(Output(job, "refused", "github_author_revoked", null, false));
             job = Keep(job with { Stage = "submitting" });
-            work = await relay.SendAsync(job.RequestId, job.Text!, token);
+            work = await relay.SendAsync(job.RequestId, job.Text!, job.Recipient, token);
         }
-        else work = await relay.FindAsync(job.RequestId, token);
+        else work = await relay.FindAsync(job.RequestId, job.Recipient, token);
 
         if (work is null)
         {
             Notice("github_relay_submission_unconfirmed", job.CommentId, job.Stage, request: job.RequestId);
             return CheckLater(job, settings.PollSeconds);
         }
-        if (work.Request.Id != job.RequestId || work.Request.SessionId != settings.SessionId)
-            throw new RelayException("github_receipt_mismatch", "The retained result does not match the connector session.", true);
+        if (work.Id != job.RequestId)
+            throw new RelayException("github_receipt_mismatch", "The retained result does not match the mandate.", true);
         job = job with { Stage = "observing", Text = null, NextObservation = Now.AddSeconds(settings.PollSeconds),
             Outcome = work.State, MissingProofChecks = 0 };
         if (work.State is "completed" or "failed" or "cancelled")
-            return Keep(Output(job, work.State, work.ErrorCode, work.Result?.Output, false));
+            return Keep(Output(job, work.State, work.ErrorCode, work.Reply, false));
         if (work.State is "awaiting_approval" or "approval_expired" or "unknown" or "blocked" && !job.AttentionPublished)
             return Keep(Output(job, work.State, work.ErrorCode, null, true));
         return Keep(job);

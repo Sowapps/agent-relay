@@ -8,13 +8,13 @@ public sealed record ProjectAction(string Name, Guid? ProjectId = null, Guid? En
     string? State = null, string? ExpectedState = null, string? ApprovalRevision = null, ProjectAccessChange? Access = null,
     ProjectReactions? Reactions = null, Guid? AfterRequestId = null, RequestChange? RequestChange = null,
     Guid[]? AdditionalWorkspaces = null, SessionWorkspaceChange? WorkspaceChange = null, int? DeliveryWaitSeconds = null,
-    TerminalInput? TerminalInput = null, Guid? CorrelationId = null);
+    TerminalInput? TerminalInput = null, Guid? CorrelationId = null, Guid? InReplyTo = null);
 public sealed record ProjectReply(ProjectConfiguration? Configuration = null, SessionSnapshot? Session = null, WorkRecord? Operation = null,
     ReadPage<SessionSnapshot>? Sessions = null, ReadPage<WorkRecord>? Operations = null, ReadPage<InboxMessage>? Messages = null, HostReport? Host = null, ReadPage<WorkEvent>? Events = null, TransferPartial? Partial = null, RelayProject? Project = null,
     CancellationProgress? Cancellation = null, SessionTerminal? Terminal = null, TerminalSignalReceipt? TerminalSignal = null,
     ProjectAccessEntry? ProjectAccess = null, ApprovalProgress? Approval = null, ProjectReactions? Reactions = null,
     ReactionTarget[]? ReactionTargets = null, ReactionRun[]? ReactionRuns = null, SessionActivityObservation? SessionActivity = null,
-    DeliveryProgress? Delivery = null)
+    DeliveryProgress? Delivery = null, InboxMessage? Message = null, ParticipantMessageStatus? ParticipantMessage = null)
 {
     internal static ProjectReply WithCancellation(WorkRecord operation) => new(Operation: operation,
         Cancellation: CancellationProgress.From(operation), Approval: ApprovalProgress.From(operation), Delivery: DeliveryProgress.From(operation));
@@ -350,6 +350,15 @@ public sealed class ProjectCoordinator : IAsyncDisposable
                 Required(action.SessionId, "sessionId"), action.TerminalInput ??
                     throw new RelayException("invalid_request", "Expected reviewed terminal input.", false), token)),
             "send_message" => await SendWithDeliveryAsync(caller, action, Required(action.SessionId, "sessionId"), identifier, token),
+            "send_participant_message" => new(Message: await Application.SendParticipantMessageAsync(caller,
+                Required(action.ProjectId, "projectId"), Required(action.EndpointId, "endpointId"), Required(action.RequestId, "messageId"),
+                action.Text ?? "", action.InReplyTo, token)),
+            "get_participant_message" => new(ParticipantMessage: await Application.ParticipantMessageAsync(caller,
+                Required(action.ProjectId, "projectId"), Required(action.RequestId, "messageId"), token)),
+            "ack_participant_message" => new(Message: await Application.AcknowledgeParticipantMessageAsync(caller,
+                Required(action.ProjectId, "projectId"), Required(action.RequestId, "messageId"), token)),
+            "read_participant_inbox" => new(Messages: await Application.ParticipantInboxAsync(caller,
+                action.Query ?? new(Required(action.ProjectId, "projectId")), token)),
             "execute_command" => new(Operation: await Application.CommandAsync(caller, Required(action.ProjectId, "projectId"), Required(action.EndpointId, "endpointId"), Required(action.WorkspaceId, "workspaceId"), action.CommandId ?? "", identifier, token)),
             "transfer_file" => new(Operation: await Application.TransferAsync(caller, Required(action.SessionId, "sessionId"), action.Transfer ?? throw new RelayException("invalid_request", "Source and destination artifacts are required."), identifier, token)),
             "get_result" or "cancel_operation" => await DescribeOperationAsync(caller, action, Required(action.RequestId, "requestId"), token),

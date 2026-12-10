@@ -97,7 +97,7 @@ internal static class GitHubConnectorScenarios
         await using var host = RelayRuntime.Start(data, _ => { });
         var scoped = new GitHubProjectRelay(data, settings);
         await scoped.CheckScopeAsync(CancellationToken.None);
-        Check(await scoped.FindAsync(Guid.NewGuid(), CancellationToken.None) is null, "unknown request is not submitted through the real pipe");
+        Check(await scoped.FindAsync(Guid.NewGuid(), null, CancellationToken.None) is null, "unknown request is not submitted through the real pipe");
         try
         {
             await new GitHubProjectRelay(data, settings with { ProjectId = Guid.NewGuid() }).CheckScopeAsync(CancellationToken.None);
@@ -175,7 +175,7 @@ internal static class GitHubConnectorScenarios
             this.data = data;
             Clock = clock ?? new();
             settings = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "Sowapps/agent-relay", 1, "main", [42], Clock.GetUtcNow());
-            Relay = new(settings.SessionId, Clock);
+            Relay = new();
         }
         public void Comment(long id, long author = 42, Guid? mandate = null) =>
             Remote.Comments.Add(new { id, user = new { id = author }, created_at = Clock.GetUtcNow(), updated_at = Clock.GetUtcNow(),
@@ -200,27 +200,23 @@ internal static class GitHubConnectorScenarios
         public void Advance(int seconds) => now = now.AddSeconds(seconds);
     }
 
-    private sealed class Relay(Guid session, Clock clock) : IGitHubProjectRelay
+    private sealed class Relay : IGitHubProjectRelay
     {
-        private readonly Dictionary<Guid, WorkRequest> requests = [];
+        private readonly HashSet<Guid> requests = [];
         public int Dispatches { get; private set; }
         public string State { get; set; } = "completed";
         public Task CheckScopeAsync(CancellationToken token) => Task.CompletedTask;
-        public Task<WorkRecord?> FindAsync(Guid request, CancellationToken token) =>
-            Task.FromResult(requests.TryGetValue(request, out var saved) ? Record(saved) : null);
-        public Task<WorkRecord> SendAsync(Guid request, string text, CancellationToken token)
+        public Task<GitHubDelivery?> FindAsync(Guid request, Guid? recipient, CancellationToken token) =>
+            Task.FromResult(requests.Contains(request) ? Record(request) : null);
+        public Task<GitHubDelivery> SendAsync(Guid request, string text, Guid? recipient, CancellationToken token)
         {
             Dispatches++;
-            var work = new WorkRequest(request, "fixture", "message", text, SessionId: session);
-            requests.Add(request, work);
-            return Task.FromResult(Record(work));
+            requests.Add(request);
+            return Task.FromResult(Record(request));
         }
 
-        private WorkRecord Record(WorkRequest work)
-        {
-            var now = clock.GetUtcNow();
-            return new(work, State, now, now, State == "completed" ? new("fixture", "synthetic result") : null);
-        }
+        private GitHubDelivery Record(Guid request) =>
+            new(request, State, Reply: State == "completed" ? "synthetic result" : null);
     }
 
     private sealed class Remote : HttpMessageHandler

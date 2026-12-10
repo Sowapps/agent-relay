@@ -82,6 +82,15 @@ On revision 3, `wait_for_delivery: true` waits up to 10 seconds for a mechanical
 
 Authorized commands and distinct sessions can use the same workspace concurrently, within the host capacity. When you use this MCP, coordinate concurrent access to files and Git operations according to your project's rules. A scoped transfer can return `transfer_destination_busy` if another transfer is writing to the same destination file. `workspace_unavailable` and `workspace_identity_changed` require checking the assigned path. A directory replacement needs an explicit reviewed workspace assignment.
 
+## Exchange messages between project participants
+
+Discover the available operations and use their published revisions. `send_participant_message` takes `project_id`, `recipient_id`, `message_id`, `text`, and optionally `in_reply_to`. Use the recipient participant ID for any supported client. Sender and recipient are checked by the project policy. Registering a message records it durably and consumes no native session or model turn.
+
+Call `read_participant_inbox` in the recipient connection to read that project's messages and paginate with its cursor. Call `ack_participant_message` using the exact project and message ID to retain the first acknowledgement time. Ordinary reads leave the acknowledgement unchanged. To reply, call `send_participant_message` with a fresh ID, the original sender as recipient and the original message ID in `in_reply_to`.
+
+Call `get_participant_message` with the exact ID to retrieve the message, acknowledgement and first correlated reply. Keep the same ID and fields when retrying an uncertain submission. Reusing an ID with different fields returns `message_id_conflict`. Use a native session operation when you intend to run an Agent Relay-managed session. A client reading an inbox needs its own wake or read mechanism. A saved message and a model turn are distinct events.
+
+
 ### Diagnose a native Codex failure
 
 An exact Codex WSL turn can report `server_overloaded` (model capacity), `native_provider_rate_limited` (HTTP 429 after Codex exhausted its attempts) or `native_turn_failed` (another structured error). Relay reports these errors as soon as it observes the end of the correlated turn. `native_reply_missing` means a correlated turn ended and no Relay reply arrived before the deadline. `reply_unconfirmed` means the link to a terminal event or the result could not be established. An older or foreign turn is never evidence for the current request.

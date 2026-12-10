@@ -95,9 +95,9 @@ public sealed class ProjectPolicy(IProjectConfigurationStore configuration)
         var member = DemandGrant(value, caller, projectId, capability);
         var project = value.Projects.Single(project => project.Id == projectId);
         if (!project.Enabled && capability is not (RelayCapabilities.ReadHistory or RelayCapabilities.ManageProject or RelayCapabilities.ReceiveMessage))
-            throw new RelayException("project_archived", "This project is archived. Its retained history is readable; reactivate it before new operations.");
+            throw new RelayException("project_archived", "This project is archived. Its retained history is readable; reactivate it before new operations.", false);
         if (project.ArchiveRequested && capability is not (RelayCapabilities.ReadHistory or RelayCapabilities.ReceiveMessage or RelayCapabilities.ManageProject or RelayCapabilities.ManageSession))
-            throw new RelayException("project_draining", "Archival is pending. New work is suspended while existing work finishes.");
+            throw new RelayException("project_draining", "Archival is pending. New work is suspended while existing work finishes.", false);
         return member;
     }
 
@@ -108,6 +108,9 @@ public sealed class ProjectPolicy(IProjectConfigurationStore configuration)
         if (member is null || !member.Capabilities.Contains(capability, StringComparer.Ordinal)) Denied();
         return member!;
     }
+
+    internal void DemandRetainedSender(CallerIdentity caller, Guid projectId) =>
+        _ = DemandGrant(Configuration(), caller, projectId, RelayCapabilities.SendMessage);
 
     public bool CanManageRequests(CallerIdentity caller, Guid projectId) => caller.ProjectIds.Contains(projectId) &&
         Configuration().Memberships.Any(member => member.ProjectId == projectId && member.EndpointId == caller.EndpointId &&

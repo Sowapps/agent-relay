@@ -68,7 +68,7 @@ public sealed record RequestAdministration(long Revision, string Disposition, st
     string? Status, Guid ActorId, DateTimeOffset UpdatedAt);
 public sealed record RequestChange(long ExpectedRevision, string Action, string? Label = null, string? Note = null, string? Status = null);
 public sealed record InboxMessage(Guid Id, string ProfileId, string Sender, string Recipient, string Text, Guid? InReplyTo, DateTimeOffset ReceivedAt, Guid? SessionId = null,
-    Guid? ProjectId = null, Guid? SenderEndpointId = null, Guid? RecipientEndpointId = null);
+    Guid? ProjectId = null, Guid? SenderEndpointId = null, Guid? RecipientEndpointId = null, string? Channel = null, DateTimeOffset? ReadAt = null);
 public sealed record WorkCapability(string ProfileId, bool Commands, bool Messages, bool Files = false);
 
 public interface IWorkStore

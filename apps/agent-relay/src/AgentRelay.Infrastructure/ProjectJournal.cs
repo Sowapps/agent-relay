@@ -18,6 +18,53 @@ public sealed class ProjectJournal(RelayDatabase database) : IRelayJournal
     internal Task<ReadPage<InboxMessage>> ObserveMessagesAsync(ReadQuery query, CancellationToken token) => ReadAsync<InboxMessage>("inbox", query, null, token, incrementalInbox: false);
     internal Task<ReadPage<RelaySession>> ObserveSessionsAsync(ReadQuery query, CancellationToken token) => ReadAsync<RelaySession>("sessions", query, null, token);
 
+    // Keep participant messages in the same journal and under the same ordered cursor as native replies.
+    public Task<InboxMessage?> FindParticipantMessageAsync(Guid project, Guid id, CancellationToken token) =>
+        ReadParticipantAsync(project, "id=$id", id, null, null, token);
+
+    public Task<InboxMessage?> FindParticipantReplyAsync(InboxMessage message, CancellationToken token) =>
+        ReadParticipantAsync(message.ProjectId!.Value, "json_extract(payload,'$.inReplyTo')=$id AND " +
+            "json_extract(payload,'$.senderEndpointId')=$sender AND json_extract(payload,'$.recipientEndpointId')=$recipient",
+            message.Id, message.RecipientEndpointId, message.SenderEndpointId, token);
+
+    public async Task<InboxMessage> AddParticipantMessageAsync(InboxMessage message, CancellationToken token)
+    {
+        await new SqliteWorkStore(database).AddInboxAsync(message, token);
+        return await FindParticipantMessageAsync(message.ProjectId!.Value, message.Id, token)
+            ?? throw new RelayException("message_id_conflict", "This message ID is already reserved.", false);
+    }
+
+    public async Task<InboxMessage> AcknowledgeParticipantMessageAsync(Guid project, Guid id, Guid recipient, CancellationToken token)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE inbox SET payload=json_set(payload,'$.readAt',coalesce(json_extract(payload,'$.readAt'),$readAt))
+            WHERE id=$id AND json_extract(payload,'$.projectId')=$project
+            AND json_extract(payload,'$.recipientEndpointId')=$recipient AND json_extract(payload,'$.channel')='participant'
+            RETURNING payload
+            """;
+        command.Parameters.AddWithValue("$id", id.ToString("D"));
+        command.Parameters.AddWithValue("$project", project.ToString("D"));
+        command.Parameters.AddWithValue("$recipient", recipient.ToString("D"));
+        command.Parameters.AddWithValue("$readAt", DateTimeOffset.UtcNow.ToString("O"));
+        return await command.ExecuteScalarAsync(token) is string payload ? RelayJson.Deserialize<InboxMessage>(payload)
+            : throw new RelayException("not_found", "No participant message can be acknowledged by this recipient.", false);
+    }
+
+    private async Task<InboxMessage?> ReadParticipantAsync(Guid project, string condition, Guid id, Guid? sender, Guid? recipient, CancellationToken token)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT payload FROM inbox WHERE json_extract(payload,'$.projectId')=$project AND " +
+            "json_extract(payload,'$.channel')='participant' AND " + condition + " ORDER BY rowid LIMIT 1";
+        command.Parameters.AddWithValue("$project", project.ToString("D"));
+        command.Parameters.AddWithValue("$id", id.ToString("D"));
+        if (sender is { } from) command.Parameters.AddWithValue("$sender", from.ToString("D"));
+        if (recipient is { } to) command.Parameters.AddWithValue("$recipient", to.ToString("D"));
+        return await command.ExecuteScalarAsync(token) is string payload ? RelayJson.Deserialize<InboxMessage>(payload) : null;
+    }
+
     private async Task<ReadPage<T>> ReadAsync<T>(string table, ReadQuery query, Guid? recipient, CancellationToken token,
         bool incrementalInbox = true, SessionMandate[]? mandates = null)
     {
@@ -53,6 +100,7 @@ public sealed class ProjectJournal(RelayDatabase database) : IRelayJournal
             Equal("task", "request.taskId", query.TaskId?.ToString("D")); Equal("kind", "request.kind", query.Kind); Equal("state", "state", query.State);
         }
         if (table == "sessions") Equal("state", "state", query.State);
+        if (table == "inbox" && query.Kind == "participant") Equal("channel", "channel", "participant");
         if (table == "work_events") { Equal("task", "taskId", query.TaskId?.ToString("D")); Equal("state", "state", query.State); }
         var date = table is "work" or "sessions" ? "createdAt" : table == "work_events" ? "occurredAt" : "receivedAt";
         if (query.Since is { } since) { clauses.Add("julianday(json_extract(payload,'$." + date + "'))>=julianday($since)"); command.Parameters.AddWithValue("$since", since.ToUniversalTime().ToString("O")); }

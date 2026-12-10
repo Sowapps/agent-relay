@@ -54,6 +54,14 @@ public interface IRelayJournal
     Task<ReadPage<WorkRecord>> OperationsAsync(ReadQuery query, CancellationToken token);
     Task<ReadPage<InboxMessage>> MessagesAsync(ReadQuery query, Guid recipientId, CancellationToken token);
     Task<ReadPage<WorkEvent>> EventsAsync(ReadQuery query, CancellationToken token);
+    Task<InboxMessage?> FindParticipantMessageAsync(Guid project, Guid id, CancellationToken token) =>
+        throw new RelayException("adapter_unavailable", "This journal does not support participant messages.", false);
+    Task<InboxMessage?> FindParticipantReplyAsync(InboxMessage message, CancellationToken token) =>
+        throw new RelayException("adapter_unavailable", "This journal does not support participant replies.", false);
+    Task<InboxMessage> AddParticipantMessageAsync(InboxMessage message, CancellationToken token) =>
+        throw new RelayException("adapter_unavailable", "This journal does not support participant messages.", false);
+    Task<InboxMessage> AcknowledgeParticipantMessageAsync(Guid project, Guid id, Guid recipient, CancellationToken token) =>
+        throw new RelayException("adapter_unavailable", "This journal does not support participant receipts.", false);
 }
 
 // The public production use cases: no client, operating system or transport decisions.

@@ -21,7 +21,9 @@ internal sealed class GitHubProjectApi(HttpClient http, GitHubConnectorSettings 
     private readonly string root = "repos/" + settings.Repository;
     private string Branch(string key) => "relay/" + settings.ProjectId.ToString("N") + "/" + key;
     private static string ReportPath(string key) => ".agent-relay/results/" + key + ".md";
-    private string Title(string key) => $"[Agent Relay #{settings.InboxIssue}] Résultat {key}";
+    private string Title(string key) => settings.SupervisorKey is { } supervisor
+        ? $"[Agent Relay {supervisor}] Résultat {settings.InboxIssue}-{key}"
+        : $"[Agent Relay #{settings.InboxIssue}] Résultat {key}";
 
     public async Task<string> PrepareAsync(CancellationToken token)
     {

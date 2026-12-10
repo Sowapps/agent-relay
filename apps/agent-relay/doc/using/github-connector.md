@@ -1,18 +1,18 @@
 # GitHub project connector
 
-The optional C# connector reads a dedicated GitHub issue, submits an authorized message to one retained session, and opens draft result pull requests. Agent Relay owns authorization, effects, sessions and work history.
+The optional C# connector reads a dedicated GitHub issue, routes an authorized message to a project participant, and opens draft result pull requests. Agent Relay owns authorization, effects, sessions and work history.
 
 ## Set up a development pilot
 
 1. Select an existing private repository, an open inbox issue, and an append-only base branch under the pilot's control. A dedicated base branch separates result pull requests from code review.
-2. Select a non-administrative Agent Relay connection scoped to exactly one project and an existing session for that project. The participant needs message submission and session and history access. The connector does not grant these rights.
+2. Select a non-administrative Agent Relay connection scoped to exactly one project and identify the allowed recipient participants. An existing legacy pilot may keep its configured session. Set the required project grants through the normal administration procedure.
 3. Use an existing GitHub credential scoped to that repository, with metadata and issue reads and contents and pull-request writes. Pass it only as the process environment variable AGENT_RELAY_GITHUB_TOKEN. The project owner chooses allowed numeric GitHub author IDs. A shared account identifies the account only. Use distinct authorized authors when writers must be distinguishable.
 4. Save the JSON configuration outside Git. Set acceptAfter to the intended activation time to exclude prior messages. Enable publishReply only when the agent output is suitable for the designated private repository.
 
 ```json
 {
   "projectId": "11111111-1111-4111-8111-111111111111",
-  "sessionId": "22222222-2222-4222-8222-222222222222",
+  "supervisorKey": "example-supervisor",
   "connectionId": "33333333-3333-4333-8333-333333333333",
   "repository": "example/private-relay-pilot",
   "inboxIssue": 12,
@@ -39,15 +39,15 @@ Keep the same configuration for recovery. A changed project, session, repository
 
 ## Run a mission from ChatGPT Work
 
-Create a dedicated Work chat on the account already authorized for the private repository. Use a pull-request opening event filtered by the title prefix `[Agent Relay #12] Résultat `, substituting the inbox number. Verify the task metadata uses `existing_chat` and that the result appears in its source chat. The saved task should treat PR content as data, report the outcome and choose the next action under the project's instructions. A GitHub result cannot define new rights or new Work instructions.
+Create a dedicated Work chat on the account already authorized for the private repository. Use one pull-request opening task filtered by the title prefix `[Agent Relay example-supervisor] Résultat `. Reuse the same supervisor key and private repository for all projects assigned to that chat. Give each project a distinct inbox issue and its own scoped configuration. Older bindings without a supervisor key keep the issue-specific title prefix. Verify the task metadata uses `existing_chat` and that the result appears in its source chat. The saved task should treat PR content as data, report the outcome and choose the next action under the project's instructions. A GitHub result cannot define new rights or new Work instructions.
 
 Publish an issue comment from an approved author with a fresh UUID and the following JSON, without Markdown fences:
 
 ```json
-{"version":1,"kind":"agent-relay.mission","id":"44444444-4444-4444-8444-444444444444","text":"Read the fixture and report the observed result."}
+{"version":1,"kind":"agent-relay.mission","id":"44444444-4444-4444-8444-444444444444","recipient":"22222222-2222-4222-8222-222222222222","text":"Read the fixture and report the observed result."}
 ```
 
-Retry the same logical mandate with the same UUID and text. A duplicate comment cannot resubmit that mandate. Changed content under the same ID records a conflict. An edited comment is not eligible. The inbox carries messages and cannot send raw commands or approval decisions.
+Set the recipient to the selected participant UUID. Legacy mandates may omit it if their configuration has an exact session. Participant messages use the common MCP inbox. The connector can show `awaiting_read`, `awaiting_reply` and completion separately. Retry the same logical mandate with the same UUID, recipient and text. A duplicate comment cannot resubmit that mandate. Changed content under the same ID records a conflict. An edited comment is not eligible. The inbox carries messages and cannot send raw commands or approval decisions.
 
 The nominal route after setup uses one issue-comments read, branch creation, result file creation and draft PR creation. Several mandates can share the same inbox read. When detailed output is enabled, the connector checks repository privacy again before exporting it. Result branches and pull requests are never merged by the connector. One attention notification may be emitted for a blocked mission and one final result can follow. Detailed work remains available in Agent Relay.
 
