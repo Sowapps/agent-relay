@@ -208,7 +208,10 @@ internal static class GitHubConnectorScenarios
         public Task CheckScopeAsync(CancellationToken token) => Task.CompletedTask;
         public Task<GitHubDelivery?> FindAsync(Guid request, Guid? recipient, CancellationToken token) =>
             Task.FromResult(requests.Contains(request) ? Record(request) : null);
-        public Task<GitHubDelivery> SendAsync(Guid request, string text, Guid? recipient, CancellationToken token)
+        public Task<ReadPage<InboxMessage>> ReadInboxAsync(long? cursor, int limit, CancellationToken token) =>
+            Task.FromResult(new ReadPage<InboxMessage>([], cursor, false));
+
+        public Task<GitHubDelivery> SendAsync(Guid request, string text, Guid? recipient, Guid? inReplyTo, CancellationToken token)
         {
             Dispatches++;
             requests.Add(request);

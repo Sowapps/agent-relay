@@ -39,8 +39,8 @@ internal static class ParticipantRoutingScenarios
         await connections.CreateAsync(secondGitHub, github, [second], false, CancellationToken.None);
 
         var clock = new TestClock();
-        var a = new GitHubConnectorSettings(first, Guid.Empty, credentials[github], "Example/Private", 41, "main", [42], clock.GetUtcNow(), SupervisorKey: "test-supervisor");
-        var b = a with { ProjectId = second, ConnectionId = secondGitHub, InboxIssue = 42 };
+        var a = new GitHubConnectorSettings(first, Guid.Empty, credentials[github], "Example/Private", 41, "main", [42], clock.GetUtcNow(), SupervisorKey: "test-supervisor", PublishInbox: true);
+        var b = a with { ProjectId = second, ConnectionId = secondGitHub, InboxIssue = 42, PublishInbox = false };
         var remote = new GitHubFixture(clock, desktop);
         using var http = new HttpClient(remote) { BaseAddress = new("https://api.github.com/") };
         var tokens = CancellationToken.None;
@@ -48,6 +48,7 @@ internal static class ParticipantRoutingScenarios
         var secondConnector = new GitHubProjectConnector(data, b, http, new GitHubProjectRelay(data, b), clock);
         Guid firstMessage;
         Guid secondMessage;
+        var outbound = Guid.NewGuid();
 
         await using (var host = RelayRuntime.Start(data, _ => { }))
         {
@@ -78,6 +79,12 @@ internal static class ParticipantRoutingScenarios
             await McpAsync(data, credentials[desktop], "send_participant_message",
                 new { project_id = second, endpoint_id = github, message_id = Guid.NewGuid(), in_reply_to = secondMessage, text = "Reply 42" });
 
+            var outgoing = new { project_id = first, endpoint_id = github, message_id = outbound,
+                text = "MCP initiated private message @example" };
+            await McpAsync(data, credentials[desktop], "send_participant_message", outgoing);
+            await McpAsync(data, credentials[desktop], "send_participant_message", outgoing);
+            remote.LoseResponseFor(outbound);
+
             await McpAsync(data, credentials[desktop], "send_participant_message",
                 new { project_id = first, endpoint_id = other, message_id = Guid.NewGuid(), text = "MCP to MCP" });
             await McpAsync(data, credentials[desktop], "send_participant_message",
@@ -91,16 +98,27 @@ internal static class ParticipantRoutingScenarios
         {
             await firstConnector.TickAsync(false, tokens);
             await secondConnector.TickAsync(false, tokens);
-            Check(remote.Pulls.Count == 2 && remote.Pulls.All(pull => pull.Title.StartsWith("[Agent Relay test-supervisor] ", StringComparison.Ordinal)) &&
+            Check(remote.Pulls.Count == 3 && remote.Pulls.All(pull => pull.Title.StartsWith("[Agent Relay test-supervisor] ", StringComparison.Ordinal)) &&
                 remote.Pulls.Any(pull => pull.Body.Contains(firstMessage.ToString("D"), StringComparison.Ordinal)) &&
                 remote.Pulls.Any(pull => pull.Body.Contains(secondMessage.ToString("D"), StringComparison.Ordinal)),
-                "two correlated results share one supervisor filter after restart");
+                "two correlated results and an MCP-initiated message share one supervisor filter");
+            var exported = remote.Pulls.Single(pull => pull.Body.Contains($"Message : `{outbound:D}`", StringComparison.Ordinal));
+            Check(exported.Body.Contains("    MCP initiated private message @example", StringComparison.Ordinal), "private payload is encoded as data");
+
+            remote.AddReply(41, desktop, outbound, "Reply to the MCP request");
+            var reloaded = new GitHubProjectConnector(data, a, http, new GitHubProjectRelay(data, a), clock);
+            clock.Advance(61);
+            await reloaded.TickAsync(false, tokens);
+            var delivered = await McpAsync(data, credentials[desktop], "get_participant_message",
+                new { project_id = first, message_id = outbound });
+            Check(delivered.ParticipantMessage?.Reply is { SenderEndpointId: var sender, InReplyTo: var parent, Text: "Reply to the MCP request" } &&
+                sender == github && parent == outbound, "an authorized GitHub reply returns to the original MCP sender");
             clock.Advance(61);
             await firstConnector.TickAsync(false, tokens);
             await secondConnector.TickAsync(false, tokens);
-            Check(remote.Pulls.Count == 2, "restart and repeated inbox never publish twice");
+            Check(remote.Pulls.Count == 3 && remote.ReconciledPulls == 1, "lost response and restart reconcile without duplicate publication or reply echo");
         }
-        Console.WriteLine("PARTICIPANT_ROUTING=PASS scopedPipe=true projects=2 supervisorFilters=1 modelCalls=0");
+        Console.WriteLine("PARTICIPANT_ROUTING=PASS scopedPipe=true projects=2 supervisorFilters=1 outbound=true lostResponse=true modelCalls=0");
     }
 
     private static async Task<ProjectReply> McpAsync(string data, Guid connection, string operation, object arguments)
@@ -123,7 +141,7 @@ internal static class ParticipantRoutingScenarios
 
     private sealed class TestClock : TimeProvider
     {
-        private DateTimeOffset now = new(2026, 12, 10, 9, 0, 0, TimeSpan.Zero);
+        private DateTimeOffset now = DateTimeOffset.UtcNow.AddMinutes(-2);
         public override DateTimeOffset GetUtcNow() => now;
         public void Advance(int seconds) => now = now.AddSeconds(seconds);
     }
@@ -131,7 +149,18 @@ internal static class ParticipantRoutingScenarios
     private sealed class GitHubFixture(TestClock clock, Guid desktop) : HttpMessageHandler
     {
         private readonly Dictionary<int, object[]> comments = [];
-        public List<(string Title, string Body)> Pulls { get; } = [];
+        public List<(string Title, string Body, string Head, string Base)> Pulls { get; } = [];
+        private Guid? loseResponse;
+        public int ReconciledPulls { get; private set; }
+
+        public void LoseResponseFor(Guid id) => loseResponse = id;
+
+        public void AddReply(int issue, Guid recipient, Guid inReplyTo, string text)
+        {
+            var date = clock.GetUtcNow();
+            comments[issue] = [.. comments[issue], new { id = issue + 1000, user = new { id = 42 }, created_at = date, updated_at = date,
+                body = JsonSerializer.Serialize(new { version = 1, kind = "agent-relay.mission", id = Guid.NewGuid(), recipient, inReplyTo, text }) }];
+        }
         private const string Root = "/repos/Example/Private";
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -140,6 +169,15 @@ internal static class ParticipantRoutingScenarios
             if (request.Method == HttpMethod.Get)
             {
                 if (path == Root) return Json(new { full_name = "Example/Private", visibility = "private" });
+                if (path == Root + "/pulls")
+                {
+                    ReconciledPulls++;
+                    var query = Uri.UnescapeDataString(request.RequestUri.Query);
+                    return Json(Pulls.Select((pull, index) => new { pull, number = index + 1 })
+                        .Where(found => query.Contains("head=Example:" + found.pull.Head, StringComparison.Ordinal))
+                        .Select(found => new { found.number, title = found.pull.Title, body = found.pull.Body,
+                            head = new { @ref = found.pull.Head }, @base = new { @ref = found.pull.Base } }));
+                }
                 if (path == Root + "/git/ref/heads/main") return Json(new { @object = new { sha = "base" } });
                 if (path.EndsWith("/comments", StringComparison.Ordinal))
                 {
@@ -161,7 +199,14 @@ internal static class ParticipantRoutingScenarios
             if (path == Root + "/pulls")
             {
                 using var input = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
-                Pulls.Add((input.RootElement.GetProperty("title").GetString()!, input.RootElement.GetProperty("body").GetString()!));
+                var body = input.RootElement.GetProperty("body").GetString()!;
+                Pulls.Add((input.RootElement.GetProperty("title").GetString()!, body,
+                    input.RootElement.GetProperty("head").GetString()!, input.RootElement.GetProperty("base").GetString()!));
+                if (loseResponse is { } lost && body.Contains($"Message : `{lost:D}`", StringComparison.Ordinal))
+                {
+                    loseResponse = null;
+                    throw new HttpRequestException("Fixture lost the response after creating the pull request.");
+                }
                 return Json(new { number = Pulls.Count });
             }
             throw new InvalidOperationException("Unexpected GitHub request " + path);

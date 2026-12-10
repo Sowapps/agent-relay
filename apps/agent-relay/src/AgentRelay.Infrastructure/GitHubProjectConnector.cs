@@ -47,7 +47,7 @@ public sealed class GitHubProjectConnector
             PendingWork = saved.Work.Count(job => job.Stage != "done"),
             Recent = saved.Work.TakeLast(25).Select(job => new
             {
-                job.CommentId, job.RequestId, job.Recipient, job.Stage, job.Pending, job.NextObservation, job.Outcome, job.PullRequest,
+                job.CommentId, job.RequestId, job.Recipient, job.InReplyTo, job.Stage, job.Pending, job.NextObservation, job.Outcome, job.PullRequest,
                 job.AttentionPublished, job.File
             })
         };
@@ -75,12 +75,19 @@ public sealed class GitHubProjectConnector
                 var baseSha = await github.PrepareAsync(token);
                 Save(state with { BaseSha = baseSha });
             }
-            if (checkOnly) { Save(state with { LastSuccess = Now }); return; }
+            if (checkOnly)
+            {
+                if (settings.PublishInbox) await relay.ReadInboxAsync(state.ParticipantCursor, 1, token);
+                Save(state with { LastSuccess = Now });
+                return;
+            }
             if ((state.NextFetch <= Now || state.NextFetch is null) && !QueueFull)
             {
                 await relay.CheckScopeAsync(token);
                 await ReceiveAsync(token);
             }
+            if (settings.PublishInbox && !QueueFull)
+                await ReceiveParticipantInboxAsync(token);
             foreach (var job in state.Work.Where(job => job.Stage is not ("done" or "needs_review") &&
                 (job.NextObservation <= Now || job.NextObservation is null)).Take(10).ToArray())
             {
@@ -99,7 +106,22 @@ public sealed class GitHubProjectConnector
     }
 
     private DateTimeOffset Now => clock.GetUtcNow();
-    private bool QueueFull => state.Work.Count(job => job.Stage is not ("done" or "needs_review")) >= 250;
+    private int AvailableSlots => 250 - state.Work.Count(job => job.Stage is not ("done" or "needs_review"));
+    private bool QueueFull => AvailableSlots <= 0;
+
+    private async Task ReceiveParticipantInboxAsync(CancellationToken token)
+    {
+        var page = await relay.ReadInboxAsync(state.ParticipantCursor, Math.Min(20, AvailableSlots), token);
+        foreach (var message in page.Items)
+        {
+            if (state.Work.Any(job => job.CommentId is null && job.RequestId == message.Id)) continue;
+            var job = new GitHubJob(null, 0, message.Id, null, Recipient: message.SenderEndpointId, InReplyTo: message.InReplyTo);
+            Keep(Output(job, "message", null, message.Text, false));
+        }
+        // Persist each publication intent first. A restart can reread this page without publishing a duplicate.
+        if (state.ParticipantCursor != page.NextCursor)
+            Save(state with { ParticipantCursor = page.NextCursor });
+    }
 
     private async Task ReceiveAsync(CancellationToken token)
     {
@@ -128,7 +150,7 @@ public sealed class GitHubProjectConnector
         if (body?.StartsWith('{') != true) return true;
         var mandate = Parse(body);
         if (!settings.AuthorIds.Contains(comment.AuthorId) || comment.Created != comment.Updated || mandate is null ||
-            mandate.Recipient is null && settings.SessionId == Guid.Empty)
+            mandate.Recipient is null && settings.SessionId == Guid.Empty || mandate.InReplyTo is not null && !settings.PublishInbox)
         {
             Notice("github_mandate_refused", commentId: comment.Id);
             return true;
@@ -142,11 +164,12 @@ public sealed class GitHubProjectConnector
         var claimPath = Path.Combine(directory, "mandates", mandate.Id.ToString("N") + ".json");
         RuntimePaths.DemandPrivatePath(claimPath);
         var claim = new GitHubMandateClaim(comment.Id, comment.AuthorId,
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(mandate.Text))), mandate.Recipient);
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(mandate.Text))), mandate.Recipient, mandate.InReplyTo);
         if (File.Exists(claimPath))
         {
             var retained = GitHubStateFile.Read<GitHubMandateClaim>(claimPath);
-            if (retained.Hash != claim.Hash || retained.AuthorId != claim.AuthorId || retained.Recipient != claim.Recipient)
+            if (retained.Hash != claim.Hash || retained.AuthorId != claim.AuthorId || retained.Recipient != claim.Recipient ||
+                retained.InReplyTo != claim.InReplyTo)
             {
                 Notice("github_mandate_conflict", commentId: comment.Id, request: settings.RequestId(mandate.Id));
                 return true;
@@ -158,7 +181,7 @@ public sealed class GitHubProjectConnector
             Directory.CreateDirectory(Path.GetDirectoryName(claimPath)!);
             GitHubStateFile.Write(claimPath, claim);
         }
-        Keep(new(comment.Id, comment.AuthorId, settings.RequestId(mandate.Id), mandate.Text, Recipient: mandate.Recipient));
+        Keep(new(comment.Id, comment.AuthorId, settings.RequestId(mandate.Id), mandate.Text, Recipient: mandate.Recipient, InReplyTo: mandate.InReplyTo));
         return true;
     }
 
@@ -170,10 +193,12 @@ public sealed class GitHubProjectConnector
             using var json = JsonDocument.Parse(body);
             var properties = json.RootElement.EnumerateObject().Select(property => property.Name).Order().ToArray();
             if (!properties.SequenceEqual(["id", "kind", "text", "version"]) &&
-                !properties.SequenceEqual(["id", "kind", "recipient", "text", "version"])) return null;
+                !properties.SequenceEqual(["id", "kind", "recipient", "text", "version"]) &&
+                !properties.SequenceEqual(["id", "inReplyTo", "kind", "recipient", "text", "version"])) return null;
             var mandate = RelayJson.Deserialize<GitHubMandate>(body);
             return mandate.Version == 1 && mandate.Kind == "agent-relay.mission" && mandate.Id != Guid.Empty &&
-                mandate.Recipient != Guid.Empty &&
+                mandate.Recipient != Guid.Empty && mandate.InReplyTo != Guid.Empty &&
+                (mandate.InReplyTo is null || mandate.Recipient is not null) &&
                 !string.IsNullOrWhiteSpace(mandate.Text) && mandate.Text.Length <= 8000 ? mandate : null;
         }
         catch (JsonException) { return null; }
@@ -190,7 +215,7 @@ public sealed class GitHubProjectConnector
         }
         catch (RelayException error)
         {
-            var current = state.Work.Single(item => item.CommentId == job.CommentId);
+            var current = state.Work.Single(item => SameJob(item, job));
             if (current.Stage == "submitting" && error.EffectsPossible == false)
             {
                 if (error.Code is "busy" or "relay_admission" or "deployment_updating" or "connection_outdated")
@@ -203,7 +228,7 @@ public sealed class GitHubProjectConnector
         }
         catch (GitHubApiException error)
         {
-            var current = state.Work.Single(item => item.CommentId == job.CommentId);
+            var current = state.Work.Single(item => SameJob(item, job));
             if (!error.Uncertain)
                 Keep(current with { Pending = current.Pending is { } pending && pending.StartsWith("intent:", StringComparison.Ordinal) ? null : current.Pending });
             else if (current.Pending is { } pending && pending.StartsWith("intent:", StringComparison.Ordinal))
@@ -220,7 +245,7 @@ public sealed class GitHubProjectConnector
             if (!settings.AuthorIds.Contains(job.AuthorId))
                 return Keep(Output(job, "refused", "github_author_revoked", null, false));
             job = Keep(job with { Stage = "submitting" });
-            work = await relay.SendAsync(job.RequestId, job.Text!, job.Recipient, token);
+            work = await relay.SendAsync(job.RequestId, job.Text!, job.Recipient, job.InReplyTo, token);
         }
         else work = await relay.FindAsync(job.RequestId, job.Recipient, token);
 
@@ -233,6 +258,9 @@ public sealed class GitHubProjectConnector
             throw new RelayException("github_receipt_mismatch", "The retained result does not match the mandate.", true);
         job = job with { Stage = "observing", Text = null, NextObservation = Now.AddSeconds(settings.PollSeconds),
             Outcome = work.State, MissingProofChecks = 0 };
+        // Accepted replies need no echo PR. When inbox export is enabled, it alone publishes a participant's reply.
+        if (job.InReplyTo is not null || settings.PublishInbox && job.Recipient is not null && work.State == "completed")
+            return Keep(job with { Stage = "done", NextObservation = null });
         if (work.State is "completed" or "failed" or "cancelled")
             return Keep(Output(job, work.State, work.ErrorCode, work.Reply, false));
         if (work.State is "awaiting_approval" or "approval_expired" or "unknown" or "blocked" && !job.AttentionPublished)
@@ -242,10 +270,13 @@ public sealed class GitHubProjectConnector
 
     private GitHubJob Output(GitHubJob job, string outcome, string? code, string? reply, bool attention)
     {
-        var report = $"<!-- agent-relay:{job.RequestId:D} -->\n\n" +
-            $"État : `{outcome}`\n\nMandat : #{settings.InboxIssue}, commentaire {job.CommentId}.\n\n";
+        var reference = job.CommentId is { } comment
+            ? $"Mandat : #{settings.InboxIssue}, commentaire {comment}."
+            : $"Message : `{job.RequestId:D}`. Expéditeur : `{job.Recipient:D}`.";
+        var report = $"<!-- agent-relay:{job.RequestId:D} -->\n\nÉtat : `{outcome}`\n\n{reference}\n\n";
+        if (job.CommentId is null && job.InReplyTo is { } parent) report += $"Réponse à : `{parent:D}`.\n\n";
         if (code is not null) report += $"Diagnostic : `{code}`.\n\n";
-        if (settings.PublishReply && reply is not null)
+        if ((job.CommentId is null || settings.PublishReply) && reply is not null)
         {
             // Indent all lines so agent output is data, never active Markdown or mentions.
             var bounded = reply.Length <= 12_000 ? reply : reply[..12_000] + "\n[Extrait : résultat complet dans Agent Relay.]";
@@ -256,10 +287,10 @@ public sealed class GitHubProjectConnector
 
     private async Task PublishAsync(GitHubJob job, CancellationToken token)
     {
-        var key = job.CommentId.ToString(CultureInfo.InvariantCulture) + (job.Attention ? "-attention" : "");
+        var key = job.CommentId is { } comment ? comment.ToString(CultureInfo.InvariantCulture) + (job.Attention ? "-attention" : "") : $"message-{job.RequestId:N}";
         var sha = job.BaseSha ?? state.BaseSha!;
         // Detailed output needs a fresh privacy check before sending data outside the relay.
-        if (settings.PublishReply && job.Report!.Contains("Résultat (donnée de l’agent) :", StringComparison.Ordinal))
+        if (job.CommentId is null || settings.PublishReply && job.Report!.Contains("Résultat (donnée de l’agent) :", StringComparison.Ordinal))
             await github.DemandPrivateRepositoryAsync(token);
         if (!job.BranchReady)
         {
@@ -340,11 +371,16 @@ public sealed class GitHubProjectConnector
     private void Notice(string code, long? commentId = null, string? stage = null, bool suspend = false, Guid? request = null) =>
         Save(state with { Health = new(code, Now, CommentId: commentId, Stage: stage, RequestId: request), Suspended = state.Suspended || suspend });
 
+    private static bool SameJob(GitHubJob first, GitHubJob second) =>
+        first.CommentId == second.CommentId && (first.CommentId is not null || first.RequestId == second.RequestId);
+
     private GitHubJob Keep(GitHubJob job)
     {
-        var candidates = state.Work.Where(item => item.CommentId != job.CommentId).Append(job).OrderBy(item => item.CommentId).ToArray();
-        var retained = candidates.Where(item => item.Stage != "done").Concat(candidates.Where(item => item.Stage == "done").TakeLast(100))
-            .OrderBy(item => item.CommentId).ToArray();
+        var candidates = state.Work.ToList();
+        var existing = candidates.FindIndex(item => SameJob(item, job));
+        if (existing < 0) candidates.Add(job);
+        else candidates[existing] = job;
+        var retained = candidates.Where(item => item.Stage != "done").Concat(candidates.Where(item => item.Stage == "done").TakeLast(100)).ToArray();
         Save(state with { Jobs = retained });
         return job;
     }

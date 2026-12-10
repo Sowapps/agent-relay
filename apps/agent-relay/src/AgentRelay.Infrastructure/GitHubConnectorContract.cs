@@ -7,7 +7,7 @@ namespace AgentRelay.Infrastructure;
 
 public sealed record GitHubConnectorSettings(Guid ProjectId, Guid SessionId, Guid ConnectionId,
     string Repository, long InboxIssue, string BaseBranch, long[] AuthorIds, DateTimeOffset AcceptAfter,
-    int PollSeconds = 60, bool PublishReply = false, int MaximumCallsPerMinute = 20, string? SupervisorKey = null)
+    int PollSeconds = 60, bool PublishReply = false, int MaximumCallsPerMinute = 20, string? SupervisorKey = null, bool PublishInbox = false)
 {
     internal void Validate()
     {
@@ -22,7 +22,7 @@ public sealed record GitHubConnectorSettings(Guid ProjectId, Guid SessionId, Gui
 
     internal string Fingerprint => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         $"{ProjectId:D}/{SessionId:D}/{ConnectionId:D}/{Repository.ToLowerInvariant()}/{InboxIssue}/{BaseBranch}/{AcceptAfter:O}/{PublishReply}" +
-        (SupervisorKey is null ? "" : "/" + SupervisorKey))));
+        (SupervisorKey is null ? "" : "/" + SupervisorKey) + (PublishInbox ? "/publish-inbox" : ""))));
 
     internal Guid RequestId(Guid mandateId)
     {
@@ -31,20 +31,20 @@ public sealed record GitHubConnectorSettings(Guid ProjectId, Guid SessionId, Gui
     }
 }
 
-internal sealed record GitHubMandate(int Version, string Kind, Guid Id, string Text, Guid? Recipient = null);
-internal sealed record GitHubMandateClaim(long CommentId, long AuthorId, string Hash, Guid? Recipient = null);
+internal sealed record GitHubMandate(int Version, string Kind, Guid Id, string Text, Guid? Recipient = null, Guid? InReplyTo = null);
+internal sealed record GitHubMandateClaim(long CommentId, long AuthorId, string Hash, Guid? Recipient = null, Guid? InReplyTo = null);
 internal sealed record GitHubComment(long Id, long AuthorId, DateTimeOffset Created, DateTimeOffset Updated, string? Body);
-internal sealed record GitHubJob(long CommentId, long AuthorId, Guid RequestId, string? Text, string Stage = "queued", string? Pending = null,
+internal sealed record GitHubJob(long? CommentId, long AuthorId, Guid RequestId, string? Text, string Stage = "queued", string? Pending = null,
     string? BaseSha = null, GitHubFileProof? File = null, long? PullRequest = null, string? Report = null, string? Outcome = null,
     DateTimeOffset? NextObservation = null, bool AttentionPublished = false, bool Attention = false, bool BranchReady = false,
-    int MissingProofChecks = 0, Guid? Recipient = null);
+    int MissingProofChecks = 0, Guid? Recipient = null, Guid? InReplyTo = null);
 internal sealed record GitHubFileProof(string BlobSha, string? CommitSha = null);
 internal sealed record GitHubHealth(string Code, DateTimeOffset At, DateTimeOffset? RetryAt = null,
     int? HttpStatus = null, long? CommentId = null, string? Stage = null, Guid? RequestId = null);
 internal sealed record GitHubState(string Binding, DateTimeOffset Since, long Cursor = 0, string? BaseSha = null,
     string? ETag = null, DateTimeOffset? NextFetch = null, DateTimeOffset? ThrottledUntil = null,
     int Failures = 0, bool Suspended = false, long Calls = 0, long Writes = 0, GitHubHealth? Health = null,
-    DateTimeOffset? LastSuccess = null, GitHubJob[]? Jobs = null)
+    DateTimeOffset? LastSuccess = null, GitHubJob[]? Jobs = null, long? ParticipantCursor = null)
 {
     internal GitHubJob[] Work => Jobs ?? [];
 }
@@ -52,7 +52,8 @@ internal sealed record GitHubState(string Binding, DateTimeOffset Since, long Cu
 internal interface IGitHubProjectRelay
 {
     Task CheckScopeAsync(CancellationToken token);
-    Task<GitHubDelivery> SendAsync(Guid request, string text, Guid? recipient, CancellationToken token);
+    Task<GitHubDelivery> SendAsync(Guid request, string text, Guid? recipient, Guid? inReplyTo, CancellationToken token);
+    Task<ReadPage<InboxMessage>> ReadInboxAsync(long? cursor, int limit, CancellationToken token);
     Task<GitHubDelivery?> FindAsync(Guid request, Guid? recipient, CancellationToken token);
 }
 
@@ -75,18 +76,22 @@ internal sealed class GitHubProjectRelay(string data, GitHubConnectorSettings se
             throw new RelayException("github_scope_mismatch", "The configured session does not belong to this project.", false);
     }
 
-    public async Task<GitHubDelivery> SendAsync(Guid request, string text, Guid? recipient, CancellationToken token)
+    public async Task<GitHubDelivery> SendAsync(Guid request, string text, Guid? recipient, Guid? inReplyTo, CancellationToken token)
     {
         if (recipient is { } endpoint)
         {
             var message = (await CallAsync(new("send_participant_message", ProjectId: settings.ProjectId, EndpointId: endpoint,
-                RequestId: request, Text: text), token)).Message ?? throw MissingReceipt();
+                RequestId: request, Text: text, InReplyTo: inReplyTo), token)).Message ?? throw MissingReceipt();
             return FromParticipant(new(message, null), endpoint);
         }
         var operation = (await CallAsync(new("send_message", ProjectId: settings.ProjectId, SessionId: settings.SessionId,
             RequestId: request, TaskId: request, Text: text), token)).Operation ?? throw MissingReceipt();
         return FromSession(operation);
     }
+
+    public async Task<ReadPage<InboxMessage>> ReadInboxAsync(long? cursor, int limit, CancellationToken token) =>
+        (await CallAsync(new("read_participant_inbox", Query: new(settings.ProjectId, Since: settings.AcceptAfter,
+            Cursor: cursor, Limit: limit)), token)).Messages ?? throw MissingReceipt();
 
     public async Task<GitHubDelivery?> FindAsync(Guid request, Guid? recipient, CancellationToken token)
     {

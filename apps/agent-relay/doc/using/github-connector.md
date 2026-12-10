@@ -21,6 +21,7 @@ The optional C# connector reads a dedicated GitHub issue, routes an authorized m
   "acceptAfter": "2026-12-10T12:00:00Z",
   "pollSeconds": 60,
   "publishReply": false,
+  "publishInbox": true,
   "maximumCallsPerMinute": 20
 }
 ```
@@ -50,6 +51,12 @@ Publish an issue comment from an approved author with a fresh UUID and the follo
 Set the recipient to the selected participant UUID. Legacy mandates may omit it if their configuration has an exact session. Participant messages use the common MCP inbox. The connector can show `awaiting_read`, `awaiting_reply` and completion separately. Retry the same logical mandate with the same UUID, recipient and text. A duplicate comment cannot resubmit that mandate. Changed content under the same ID records a conflict. An edited comment is not eligible. The inbox carries messages and cannot send raw commands or approval decisions.
 
 The nominal route after setup uses one issue-comments read, branch creation, result file creation and draft PR creation. Several mandates can share the same inbox read. When detailed output is enabled, the connector checks repository privacy again before exporting it. Result branches and pull requests are never merged by the connector. One attention notification may be emitted for a blocked mission and one final result can follow. Detailed work remains available in Agent Relay.
+
+## Exchange messages initiated from Agent Relay
+
+Set `publishInbox` to true to export messages addressed to the connector's participant after `acceptAfter`. The chosen repository must remain private. Enable this only when the participant's inbox is intended for that repository. The connector uses the project grant to read its own participant inbox and the same GitHub call limit and recovery as result publication. It publishes one draft pull request per message ID, including correlated replies from that inbox. `publishReply` still controls content export for legacy session results.
+
+The draft includes the message UUID and the sender participant UUID. To reply, post a mandate in the project's configured inbox issue with a fresh `id`, that participant as `recipient`, and the exported message UUID in `inReplyTo`. Agent Relay verifies the original conversation route. The accepted reply appears on the original message in MCP. It does not create an echo pull request. Read or acknowledgement in the agent remains a separate event.
 
 ## Limits and recovery
 
