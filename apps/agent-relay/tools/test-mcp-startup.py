@@ -48,6 +48,7 @@ def main():
     generic = read_json(reference / 'app/mcp-contract.json').get('compatibility', {}).get('transport')
     if generic:
         extracted = ROOT / 'local/apps/agent-relay/qualification' / ('cold-' + uuid.uuid4().hex[:12])
+        extracted.parent.mkdir(parents=True, exist_ok=True)
         extract_verified(release, extracted)
         executable = extracted / 'app' / EXE
         data = extracted / read_json(extracted / 'portable-layout.json')['data']
