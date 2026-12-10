@@ -91,6 +91,18 @@ Call `read_participant_inbox` in the recipient connection to read that project's
 Call `get_participant_message` with the exact ID to retrieve the message, acknowledgement and first correlated reply. Keep the same ID and fields when retrying an uncertain submission. Reusing an ID with different fields returns `message_id_conflict`. Use a native session operation when you intend to run an Agent Relay-managed session. A client reading an inbox needs its own wake or read mechanism. A saved message and a model turn are distinct events.
 
 
+### Wake an opted-in Codex chat
+
+Use the optional Windows helper `codex_inbox_wake.py` from the checkout's `tools` directory or the portable package's `tools/updater` directory. It requires a reachable Codex App Server control socket for the backend that already owns the nominated chat. Bind the exact chat, configured MCP server alias, Relay connection ID and projects. Use a private state directory for each chat. No account or desktop setting is changed when the helper runs.
+
+```powershell
+python -B ./tools/updater/codex_inbox_wake.py once --thread <chat-id> --server <MCP-alias> --connection <connection-id> --project <project-id> --socket <absolute-control-socket> --state-dir <absolute-private-directory>
+```
+
+In the nominated chat, configure the agent to read the referenced messages with `get_participant_message` when it sees `agent_relay.participant_inbox`, then acknowledge them after reading. The notification lists only project and message IDs. The helper sends at most one turn request per batch and does not send one for an empty batch or while the chat reports active work. A submitted wake is separate from the agent's acknowledgement.
+
+Use the same arguments with `run` for repeated checks and `status` to inspect the retained state. You can repeat `--project` for the same chat. If submission is uncertain, the helper looks for the exact notification in the chat's recent turns and leaves the batch pending until it has proof. To move past an unresolved wake after inspecting the chat, run `discard-wake --batch <pending-batch-id>` with the same binding. This skips the notification and retains the original messages in the MCP inbox. A missing control endpoint returns `control_unavailable`; the normal inbox remains available.
+
 ### Diagnose a native Codex failure
 
 An exact Codex WSL turn can report `server_overloaded` (model capacity), `native_provider_rate_limited` (HTTP 429 after Codex exhausted its attempts) or `native_turn_failed` (another structured error). Relay reports these errors as soon as it observes the end of the correlated turn. `native_reply_missing` means a correlated turn ended and no Relay reply arrived before the deadline. `reply_unconfirmed` means the link to a terminal event or the result could not be established. An older or foreign turn is never evidence for the current request.

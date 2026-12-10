@@ -2,6 +2,7 @@
 from pathlib import Path
 from typing import Protocol
 import shutil
+from codex_rpc import control_arguments, initialize_codex
 from stdio_rpc import StdioRpc
 
 
@@ -31,10 +32,9 @@ class CodexControlConnector:
             self.reports.mkdir(parents=True, exist_ok=True)
             with (self.reports / 'codex-control.stderr.log').open('w', encoding='utf-8') as errors:
                 phase = 'connect_control'
-                with self.transport_factory([str(self.executable), 'app-server', 'proxy', '--sock', str(self.socket)], self.root, errors) as rpc:
+                with self.transport_factory(control_arguments(self.executable, self.socket), self.root, errors) as rpc:
                     phase = 'initialize_control'
-                    rpc.call('initialize', {'clientInfo': {'name': 'agent-relay-update', 'version': '1'}, 'capabilities': {'experimentalApi': True}}, timeout=10)
-                    rpc._write({'method': 'initialized'})
+                    initialize_codex(rpc, 'agent-relay-update', '1', experimental=True)
                     phase = 'request_reload'
                     rpc.call('config/mcpServer/reload', None, timeout=15)
                     reload_requested = True

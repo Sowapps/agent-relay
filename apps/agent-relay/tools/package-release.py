@@ -10,7 +10,7 @@ p.add_argument('--version',required=True);a=p.parse_args()
 payload=a.payload.resolve();notices=payload/'third-party';notices.mkdir()
 app=Path(__file__).resolve().parents[1]
 root=app.parents[1]
-update_tools = python_module_closure(app / 'tools', ['complete_update.py', 'verify-release.py', 'relay_mcp.py'])
+update_tools = python_module_closure(app / 'tools', ['complete_update.py', 'verify-release.py', 'relay_mcp.py', 'codex_inbox_wake.py'])
 updater = payload / 'tools/updater'
 updater.mkdir(parents=True)
 for name in update_tools:

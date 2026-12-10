@@ -2,13 +2,24 @@
 from stdio_rpc import StdioRpc
 
 
+def control_arguments(executable, socket):
+    return [str(executable), 'app-server', 'proxy', '--sock', str(socket)]
+
+
+def initialize_codex(rpc, name, version, *, experimental=False):
+    arguments = dict(clientInfo=dict(name=name, version=version))
+    if experimental:
+        arguments['capabilities'] = dict(experimentalApi=True)
+    result = rpc.call('initialize', arguments, timeout=10)
+    rpc._write({'method': 'initialized'})
+    return result
+
+
 class CodexRpc(StdioRpc):
     def __init__(self, executable, root, stderr, overrides=(), environment=None):
         super().__init__([str(executable), *overrides, 'app-server', '--stdio'], root, stderr, environment)
         try:
-            self.initialization = self.call('initialize', {'clientInfo': {'name': 'agent_relay_diagnostics', 'version': '1.0'},
-                                                           'capabilities': {'experimentalApi': True}})
-            self._write({'method': 'initialized'})
+            self.initialization = initialize_codex(self, 'agent_relay_diagnostics', '1.0', experimental=True)
         except BaseException:
             self.close()
             raise
