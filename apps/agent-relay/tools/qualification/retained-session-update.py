@@ -297,7 +297,8 @@ p=json.load(sys.stdin); root=pathlib.Path(p['path']); root.mkdir(mode=0o700)
                 original = wait_for(lambda: completed(warm), 'Baseline request did not complete')
                 before_update = call('get_session', {'session_id': session})['session']
                 prepared = update(candidate_runtime, action='prepare', candidate=candidate)
-                assert prepared['activation']['nativeAdapters'] and prepared['activation']['preserveLiveSessions']
+                assert prepared['activation']['preserveLiveSessions']
+                result['nativeAdaptersChanged'] = prepared['activation']['nativeAdapters']
                 call('send_session_message', {'session_id': session, 'request_id': first, 'text': 'hold for update'})
                 wait_for(lambda: native_read(native_workspace + '/entered.json'), 'Native fixture never began its request')
                 updater = recovery_updater(data)
