@@ -76,6 +76,11 @@ internal static class GitHubConnectorScenarios
         Comment(Guid.NewGuid(), "invoke_operation", Invocation("rename_session", new { session_id = session, name = "Should not apply" }, 999));
         await Connector().TickAsync(false, token);
         Check(Reply().GetProperty("error").GetProperty("code").GetString() == "operation_revision_unsupported", "unchanged revision validation");
+        Comment(Guid.NewGuid(), "get_result", new { request_id = Guid.NewGuid() });
+        await Connector().TickAsync(false, token);
+        var missing = Reply().GetProperty("error");
+        Check(missing.GetProperty("code").GetString() == "not_found" && missing.GetProperty("execution").GetString() == "not_started",
+            "a result lookup is distinguished from an attempt to submit work");
         Comment(Guid.NewGuid(), "invoke_operation", Invocation("get_session", new { session_id = Guid.NewGuid() }), author: 99);
         published = remote.PullWrites;
         await Connector().TickAsync(false, token);

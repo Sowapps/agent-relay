@@ -300,7 +300,12 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
 
     public async Task<WorkRecord> ResultAsync(CallerIdentity caller, Guid requestId, CancellationToken token)
     {
-        var retained = await work.ReadAsync(requestId, token);
+        WorkRecord retained;
+        try { retained = await work.ReadAsync(requestId, token); }
+        catch (RelayException error) when (error.Code == "not_found")
+        {
+            throw new RelayException("not_found", "No retained operation has this identifier. This lookup did not submit work.", false);
+        }
         using var projectLease = Admission.EnterWork(retained.Request.Scope?.ProjectId ?? Guid.Empty);
         return await ResultCore(caller, requestId, token);
     }
