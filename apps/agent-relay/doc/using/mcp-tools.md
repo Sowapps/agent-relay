@@ -84,7 +84,7 @@ Authorized commands and distinct sessions can use the same workspace concurrentl
 
 ## Exchange messages between project participants
 
-Discover the available operations and use their published revisions. `send_participant_message` takes `project_id`, `recipient_id`, `message_id`, `text`, and optionally `in_reply_to`. Use the recipient participant ID for any supported client. Sender and recipient are checked by the project policy. Registering a message records it durably and consumes no native session or model turn.
+Discover the available operations and use their published revisions. `send_participant_message` takes `project_id`, `endpoint_id`, `message_id`, `text`, and optionally `in_reply_to`. Use the recipient participant ID for any supported client. Sender and recipient are checked by the project policy. Registering a message records it durably and consumes no native session or model turn.
 
 Call `read_participant_inbox` in the recipient connection to read that project's messages and paginate with its cursor. Call `ack_participant_message` using the exact project and message ID to retain the first acknowledgement time. Ordinary reads leave the acknowledgement unchanged. To reply, call `send_participant_message` with a fresh ID, the original sender as recipient and the original message ID in `in_reply_to`.
 
