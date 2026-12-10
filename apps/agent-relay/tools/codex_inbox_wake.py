@@ -7,7 +7,7 @@ import shutil
 import time
 import uuid
 
-from codex_rpc import control_arguments, initialize_codex
+from codex_rpc import control_arguments, initialize_codex, websocket_control_arguments
 from deployment import exclusive, read, write
 from stdio_rpc import StdioRpc
 
@@ -116,12 +116,21 @@ def execute(args, binding):
         state.update(cursors=pending['cursors'], pending=None, discardedBatch=pending['batch'])
         write(path, state)
         return dict(state='wake_discarded', batch=pending['batch'])
-    executable = shutil.which('codex')
-    if not executable or not args.socket.exists():
-        return dict(state='control_unavailable', reason='codex_missing' if not executable else 'socket_absent',
+    if not args.socket.exists():
+        return dict(state='control_unavailable', reason='socket_absent',
                     pending=state.get('pending', {}).get('batch') if state.get('pending') else None)
+    if args.transport == 'websocket':
+        executable = args.relay_executable or Path(__file__).resolve().parents[2] / 'app/AgentRelay.Windows.exe'
+        if not executable.is_file():
+            return dict(state='control_unavailable', reason='relay_executable_missing')
+        command = websocket_control_arguments(executable, args.socket)
+    else:
+        executable = shutil.which('codex')
+        if not executable:
+            return dict(state='control_unavailable', reason='codex_missing')
+        command = control_arguments(executable, args.socket)
     with (args.state_dir / 'codex-control.stderr.log').open('a', encoding='utf-8') as errors:
-        with StdioRpc(control_arguments(executable, args.socket), args.state_dir, errors) as rpc:
+        with StdioRpc(command, args.state_dir, errors) as rpc:
             initialize_codex(rpc, 'agent-relay-inbox-wake', '1')
             try:
                 return wake_once(rpc, binding, state, lambda snapshot: write(path, snapshot))
@@ -141,12 +150,16 @@ def main():
     parser.add_argument('--connection', type=uuid.UUID, required=True)
     parser.add_argument('--project', type=uuid.UUID, action='append', required=True)
     parser.add_argument('--socket', type=Path, required=True)
+    parser.add_argument('--transport', choices=('websocket', 'stdio-proxy'), default='websocket')
+    parser.add_argument('--relay-executable', type=Path)
     parser.add_argument('--state-dir', type=Path, required=True)
     parser.add_argument('--interval', type=int, default=30)
     parser.add_argument('--batch', type=uuid.UUID)
     args = parser.parse_args()
     if not args.state_dir.is_absolute() or not args.socket.is_absolute() or args.interval < 10:
         parser.error('Use absolute paths and an interval of at least ten seconds')
+    if args.relay_executable and (args.transport != 'websocket' or not args.relay_executable.is_absolute()):
+        parser.error('--relay-executable requires an absolute path and WebSocket transport')
     if (args.action == 'discard-wake') != bool(args.batch):
         parser.error('Only discard-wake takes an explicit --batch')
     if args.action != 'status':

@@ -101,6 +101,8 @@ python -B ./tools/updater/codex_inbox_wake.py once --thread <chat-id> --server <
 
 In the nominated chat, configure the agent to read the referenced messages with `get_participant_message` when it sees `agent_relay.participant_inbox`, then acknowledge them after reading. The notification lists only project and message IDs. The helper sends at most one turn request per batch and does not send one for an empty batch or while the chat reports active work. A submitted wake is separate from the agent's acknowledgement.
 
+On Windows, the default transport opens the local WebSocket over the nominated Unix socket using Agent Relay's Windows executable. In a source checkout, provide the full path to the development executable with `--relay-executable`. For an older Codex control endpoint using the Codex stdio proxy, explicitly choose `--transport stdio-proxy`. The process already owning the target chat must expose that endpoint. A temporary backend on the same machine cannot wake a chat owned by Desktop's separate backend.
+
 Use the same arguments with `run` for repeated checks and `status` to inspect the retained state. You can repeat `--project` for the same chat. If submission is uncertain, the helper looks for the exact notification in the chat's recent turns and leaves the batch pending until it has proof. To move past an unresolved wake after inspecting the chat, run `discard-wake --batch <pending-batch-id>` with the same binding. This skips the notification and retains the original messages in the MCP inbox. A missing control endpoint returns `control_unavailable`; the normal inbox remains available.
 
 ### Diagnose a native Codex failure

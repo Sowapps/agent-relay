@@ -6,6 +6,10 @@ def control_arguments(executable, socket):
     return [str(executable), 'app-server', 'proxy', '--sock', str(socket)]
 
 
+def websocket_control_arguments(relay_executable, socket):
+    return [str(relay_executable), 'codex-control-proxy', '--socket', str(socket)]
+
+
 def initialize_codex(rpc, name, version, *, experimental=False):
     arguments = dict(clientInfo=dict(name=name, version=version))
     if experimental:

@@ -10,6 +10,8 @@ internal static class Program
     {
         try
         {
+            if (arguments.FirstOrDefault() == "codex-control-proxy")
+                return CodexControlProxy.RunAsync(arguments).GetAwaiter().GetResult();
             var options = LaunchOptions.Parse(arguments);
             if (options.Mode is "mcp" or "mcp-worker" or "mcp-stable-worker" or "mcp-contract" or "mcp-operations" or "portable-layout" or "startup-entry" or "maintenance-idle" or "wsl-maintenance" or "installation-update" or "mcp-connections" or "github-connector")
             {
