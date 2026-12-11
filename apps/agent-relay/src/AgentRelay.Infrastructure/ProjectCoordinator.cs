@@ -333,7 +333,7 @@ public sealed class ProjectCoordinator : IAsyncDisposable
             };
         }
         if (action.Name is "get_project_github" or "configure_project_github" or "approve_project_github" or "set_project_github_state" or
-            "request_project_github_owner_approval" or "refresh_project_github_approval")
+            "request_project_github_owner_approval" or "refresh_project_github_approval" or "cancel_project_github_approval")
         {
             ProjectOnboarding.DemandParticipant(connection);
             var project = Required(action.ProjectId, "projectId");
@@ -347,6 +347,7 @@ public sealed class ProjectCoordinator : IAsyncDisposable
                 "request_project_github_owner_approval" => await github.RequestOwnerApprovalAsync(caller, project,
                     Required(action.RequestId, "requestId"), action.ExpectedState ?? "", token),
                 "refresh_project_github_approval" => await github.RefreshOwnerApprovalAsync(caller, project, action.ExpectedState ?? "", token),
+                "cancel_project_github_approval" => await github.CancelOwnerApprovalAsync(caller, project, action.ExpectedState ?? "", token),
                 _ => await github.SetStateAsync(caller, project, action.State ?? "", action.ExpectedState ?? "", token)
             });
         }

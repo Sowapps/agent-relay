@@ -72,6 +72,7 @@ Local file allocation is available by default. Windows command profiles appear w
 | revoke_project_github_credential | project_id, expected_revision | Pause and remove the connector credential |
 | request_project_github_owner_approval | project_id, request_id, expected_revision | Deliver the private approval request or observe a retained delivery |
 | refresh_project_github_approval | project_id, expected_revision | Verify the repository owner's decision |
+| cancel_project_github_approval | project_id, expected_revision | Withdraw a pending GitHub approval request |
 | send_participant_message | project_id, endpoint_id, message_id, text | Register a durable message. Optionally supply in_reply_to |
 | read_participant_inbox | project_id | Read durable messages for the bound participant |
 | ack_participant_message | project_id, message_id | Retain acknowledgement of a delivered message |

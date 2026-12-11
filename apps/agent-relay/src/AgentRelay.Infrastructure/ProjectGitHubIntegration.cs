@@ -15,7 +15,8 @@ internal sealed record ProjectGitHubBinding(Guid ProjectId, Guid OwnerId, Projec
     DateTimeOffset Issued, bool Enabled = false, GitHubConnectorSettings? Approved = null, long? ApprovalComment = null,
     string? ErrorCode = null, bool ProjectCredentialOnly = false, byte[]? Credential = null,
     ProjectGitHubCredentialRequest? CredentialRequest = null, Guid? CompletedCredentialRequest = null,
-    ProjectGitHubApprovalDelivery? OwnerApprovalDelivery = null, long? OwnerRefusalComment = null);
+    ProjectGitHubApprovalDelivery? OwnerApprovalDelivery = null, long? OwnerRefusalComment = null,
+    DateTimeOffset? OwnerApprovalCancelledAt = null);
 
 /// <summary>Owns the MCP configuration and lifecycle of the existing private GitHub connector.</summary>
 internal sealed class ProjectGitHubIntegration(string data, ProjectSettingsStore projects, HttpClient? http, TimeProvider clock,
@@ -43,7 +44,7 @@ internal sealed class ProjectGitHubIntegration(string data, ProjectSettingsStore
             using var ownership = projects.WriteLease();
             Demand(caller, project);
             var previous = await bindings.FindAsync(project, token);
-            if (previous?.OwnerId == caller.EndpointId && previous.OwnerRefusalComment is null &&
+            if (previous?.OwnerId == caller.EndpointId && previous is { OwnerRefusalComment: null, OwnerApprovalCancelledAt: null } &&
                 (previous.Approved is not null || Now < previous.Issued.AddHours(24)) &&
                 ProjectResources.Revision(previous.Change) == ProjectResources.Revision(normalized))
                 return View(previous);
@@ -142,8 +143,9 @@ internal sealed class ProjectGitHubIntegration(string data, ProjectSettingsStore
             var binding = await Required(project, token);
             if (binding.Approved is not null && binding.ApprovalComment == comment) return View(binding);
             RequireRevision(binding, revision);
-            if (binding.OwnerRefusalComment is not null)
-                throw new RelayException("github_owner_approval_refused", "The repository owner refused this configuration. Read the connector status.", false);
+            if (binding.OwnerRefusalComment is not null || binding.OwnerApprovalCancelledAt is not null)
+                throw new RelayException(binding.OwnerRefusalComment is not null ? "github_owner_approval_refused" : "github_owner_approval_cancelled",
+                    "This approval request is closed. Read the connector status before renewing it.", false);
             if (binding.Approved is not null || Now >= binding.Issued.AddHours(24))
                 throw new RelayException("github_owner_approval_expired", "Renew the approval request before asking the repository owner again.", false);
             using var projectClient = OpenProjectCredential(binding.Credential);
@@ -190,7 +192,7 @@ internal sealed class ProjectGitHubIntegration(string data, ProjectSettingsStore
         {
             Demand(caller, project);
             var binding = await Required(project, token);
-            if (binding.Approved is not null || binding.OwnerRefusalComment is not null ||
+            if (binding.Approved is not null || binding.OwnerRefusalComment is not null || binding.OwnerApprovalCancelledAt is not null ||
                 binding.OwnerApprovalDelivery?.State == "delivered") return View(binding);
             RequireRevision(binding, revision);
             if (Now >= binding.Issued.AddHours(24))
@@ -236,7 +238,7 @@ internal sealed class ProjectGitHubIntegration(string data, ProjectSettingsStore
     {
         Demand(caller, project);
         var binding = await Required(project, token);
-        if (binding.Approved is not null || binding.OwnerRefusalComment is not null) return View(binding);
+        if (binding.Approved is not null || binding.OwnerRefusalComment is not null || binding.OwnerApprovalCancelledAt is not null) return View(binding);
         RequireRevision(binding, revision);
         if (Now >= binding.Issued.AddHours(24)) return View(binding);
         using var projectClient = OpenProjectCredential(binding.Credential);
@@ -251,6 +253,26 @@ internal sealed class ProjectGitHubIntegration(string data, ProjectSettingsStore
             return await RecordOwnerRefusalAsync(caller, project, decision.Value.Comment, revision, token);
         }
         catch (GitHubApiException error) { throw GitHubFailure(error); }
+    }
+
+    internal async Task<ProjectGitHubView> CancelOwnerApprovalAsync(CallerIdentity caller, Guid project, string revision,
+        CancellationToken token)
+    {
+        var gate = leases.GetOrAdd(project, _ => new(1, 1));
+        await gate.WaitAsync(token);
+        try
+        {
+            Demand(caller, project);
+            var binding = await Required(project, token);
+            if (binding.OwnerApprovalCancelledAt is not null) return View(binding);
+            RequireRevision(binding, revision);
+            if (binding.Approved is not null || binding.OwnerRefusalComment is not null || Now >= binding.Issued.AddHours(24))
+                throw new RelayException("state_conflict", "Only a pending repository approval can be withdrawn.", false);
+            var closed = binding with { OwnerApprovalCancelledAt = Now, ErrorCode = null };
+            await bindings.SaveAsync(project, closed, token);
+            return View(closed);
+        }
+        finally { gate.Release(); }
     }
 
     private async Task<ProjectGitHubView> RecordOwnerRefusalAsync(CallerIdentity caller, Guid project, long comment, string revision,
@@ -382,9 +404,14 @@ internal sealed class ProjectGitHubIntegration(string data, ProjectSettingsStore
         var credentialState = binding.Credential is not null ? "project" : binding.ProjectCredentialOnly || http is null ? "missing" : "legacy_host";
         var status = binding.Approved is { } approved && credentialState != "missing"
             ? JsonSerializer.SerializeToElement(GitHubProjectConnector.ReadStatus(data, approved, clock), RelayJson.Options) : (JsonElement?)null;
-        var state = binding.Approved is null ? binding.OwnerRefusalComment is not null ? "approval_refused" :
-            Now >= binding.Issued.AddHours(24) ? "approval_expired" : "awaiting_owner_approval" :
-            !binding.Enabled ? "paused" : status?.GetProperty("suspended").GetBoolean() == true ? "suspended" : "enabled";
+        var state = binding switch
+        {
+            { OwnerRefusalComment: not null } => "approval_refused",
+            { OwnerApprovalCancelledAt: not null } => "approval_cancelled",
+            { Approved: null } => Now >= binding.Issued.AddHours(24) ? "approval_expired" : "awaiting_owner_approval",
+            { Enabled: false } => "paused",
+            _ => status?.GetProperty("suspended").GetBoolean() == true ? "suspended" : "enabled"
+        };
         return new(state, Revision(binding), binding.Change.Repository, binding.Change.InboxIssue, state == "awaiting_owner_approval" ? ApprovalText(binding) : null,
             binding.Approved is null ? binding.Issued.AddHours(24) : null, binding.ErrorCode ?? (credentialState == "missing" ? "github_credential_missing" : null),
             status, binding.Change, credentialState, binding.OwnerApprovalDelivery);

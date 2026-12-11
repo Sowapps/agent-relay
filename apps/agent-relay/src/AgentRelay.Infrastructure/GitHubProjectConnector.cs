@@ -325,7 +325,7 @@ public sealed class GitHubProjectConnector
             var call = ProjectOperationCall.Resolve(operation.Method, operation.Arguments, operation.Id);
             if (call.Action.Name is "create_project" or "invite_project_connection" or "revoke_project_connection" or "attach_project" or
                 "configure_project_github" or "approve_project_github" or "set_project_github_state" or "request_project_github_owner_approval" or
-                "refresh_project_github_approval" or
+                "refresh_project_github_approval" or "cancel_project_github_approval" or
                 "begin_project_github_credential" or "set_project_github_credential" or "revoke_project_github_credential" or
                 "decide_project_environment_request")
                 throw new RelayException("capability_denied", "Project creation and connection binding require the participant's direct MCP connection.", false);

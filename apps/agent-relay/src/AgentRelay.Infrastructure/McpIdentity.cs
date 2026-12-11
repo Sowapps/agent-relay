@@ -83,7 +83,7 @@ public static class McpErrors
             "project_environment_unavailable" => "get_project_environments",
             "github_not_configured" => "configure_project_github",
             "github_owner_approval_required" or "github_owner_approval_invalid" => "request_or_refresh_project_github_owner_approval",
-            "github_owner_approval_expired" or "github_owner_approval_refused" => "renew_with_configure_project_github",
+            "github_owner_approval_expired" or "github_owner_approval_refused" or "github_owner_approval_cancelled" => "renew_with_configure_project_github",
             "github_credential_missing" or "github_credential_unavailable" or "github_credential_request_expired" => "begin_project_github_credential",
             "github_credential_envelope_invalid" or "github_credential_invalid" => "seal_and_submit_project_github_credential",
             "github_connector_busy" or "github_connector_conflict" or "github_traffic_budget" or "github_rate_limited" => "get_project_github",

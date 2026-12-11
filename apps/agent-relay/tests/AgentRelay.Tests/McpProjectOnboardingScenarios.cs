@@ -205,10 +205,18 @@ internal static class McpProjectOnboardingScenarios
                         "A repeated approval retains the same root and revision");
                 }
             }
-            var change = await Manage("configure_project_github", new { project_id = project, repository = Remote.Repository,
+            var githubConfiguration = new { project_id = project, repository = Remote.Repository,
                 inbox_issue = 7, base_branch = "results", author_ids = new[] { 42 }, publish_reply = true, publish_inbox = true, accept_operations = true,
-                expected_revision = "new" });
+                expected_revision = "new" };
+            var change = await Manage("configure_project_github", githubConfiguration);
             Check(Error(change) is null && State(change) == "awaiting_owner_approval", change.GetRawText());
+            var withdrawn = await Manage("cancel_project_github_approval", new { project_id = project,
+                expected_revision = Revision(change, "gitHub") });
+            Check(State(withdrawn) == "approval_cancelled" &&
+                State(await Manage("refresh_project_github_approval", new { project_id = project,
+                    expected_revision = Revision(withdrawn, "gitHub") })) == "approval_cancelled", "Withdrawal is retained without contacting GitHub");
+            change = await Manage("configure_project_github", githubConfiguration with { expected_revision = Revision(withdrawn, "gitHub") });
+            Check(State(change) == "awaiting_owner_approval", "A fresh request can follow a withdrawal");
             Check(Error(await Manage("set_project_github_state", new { project_id = project, state = "enabled",
                 expected_revision = Revision(change, "gitHub") })) == "github_owner_approval_required", "approval before enabling");
             remote.Challenge = change.GetProperty("gitHub").GetProperty("approvalText").GetString()!;
