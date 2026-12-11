@@ -50,16 +50,32 @@ Local file allocation is available by default. Windows command profiles appear w
 | Operation | Required arguments | Optional arguments / effect |
 | --- | --- | --- |
 | list_projects | none | Authorized contexts and explicit rights |
+| create_project | name, request_id | Create an isolated project and attach the caller |
+| attach_project | project_id | Attach this connection after a project invitation |
+| invite_project_connection | project_id, connection_id | Invite a connection to this project |
+| revoke_project_connection | project_id, connection_id | Remove a project invitation or the access attached through it |
+| get_project_setup | project_id | Read project participants, workspaces and revisions |
+| get_project_environments | project_id | Read available and requestable project environments |
+| put_project_participant | project_id, endpoint_id, name, role, environment, expected_revision | Configure a participant in an available environment |
+| put_project_workspace | project_id, endpoint_id, workspace_id, name, expected_revision | Allocate or rename a managed workspace |
 | list_host_environment_requests | none | Pending WSL requests for a registered host reviewer |
 | list_project_environment_requests | project_id | Retained requests for the selected project |
 | request_project_environment | project_id, request_id, profile | Request a Codex or Claude WSL environment |
 | cancel_project_environment_request | project_id, request_id, expected_revision, reason | Withdraw a pending WSL request |
 | decide_project_environment_request | project_id, request_id, expected_revision, decision | Host reviewer only. Approval needs workspace_parent, refusal needs reason |
 | begin_project_github_credential | project_id, request_id, expected_revision | Open sealed credential entry for a connector |
+| get_project_github | project_id | Read connector configuration, approval, status and diagnostics |
+| configure_project_github | project_id, repository, inbox_issue, base_branch, author_ids, publish_inbox, publish_reply, accept_operations, expected_revision | Prepare a private connector. Optionally select supervisor_key |
+| approve_project_github | project_id, comment_id, expected_revision | Verify a known exact owner's approval comment |
+| set_project_github_state | project_id, state, expected_revision | Enable, pause or resume the configured connector |
 | set_project_github_credential | project_id, request_id, sealed_credential | Validate and retain the sealed credential for the project |
 | revoke_project_github_credential | project_id, expected_revision | Pause and remove the connector credential |
 | request_project_github_owner_approval | project_id, request_id, expected_revision | Deliver the private approval request or observe a retained delivery |
 | refresh_project_github_approval | project_id, expected_revision | Verify the repository owner's decision |
+| send_participant_message | project_id, endpoint_id, message_id, text | Register a durable message. Optionally supply in_reply_to |
+| read_participant_inbox | project_id | Read durable messages for the bound participant |
+| ack_participant_message | project_id, message_id | Retain acknowledgement of a delivered message |
+| get_participant_message | project_id, message_id | Read a message, acknowledgement and first reply |
 | set_project_state | project_id, state, expected_state | Explicit project.manage grant; active/archived transition, guarded preflight; never stops or replays work |
 | get_project_access | project_id, endpoint_id | Read one participant's operational grants and revision with project.access.manage |
 | set_project_access | project_id, endpoint_id, expected_revision, capabilities, workspaces, command_ids, all_message_targets, message_targets, session_mandates | Replace one participant's operational grants with project.access.manage |
