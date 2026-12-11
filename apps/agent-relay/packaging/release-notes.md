@@ -1,4 +1,10 @@
-# Agent Relay v1.2.10
+# Agent Relay v1.2.17
+
+Authenticated MCP clients can create an isolated project, attach their connection and manage its participants, workspaces and operational grants. A project responsible can set up the private GitHub connector through MCP with the repository owner's approval and reuse the retained configuration across restarts.
+
+The WSL provisioner handles long Windows paths in portable installations.
+
+## Retained capabilities
 
 Verified terminal closure can release a retained conversation even when cancellation effects remain uncertain. Project principals with the request management grant can inspect, edit, cancel, disable, remove, restore and reschedule their project's requests. A targeted close preserves unrelated active work.
 
