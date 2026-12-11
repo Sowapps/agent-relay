@@ -16,8 +16,9 @@ internal sealed record NativeWorkspaceRoot(string Path, string Identity);
 internal sealed record NativeWorkspaceLaunch(long Revision, NativeWorkspaceRoot[] Roots);
 public sealed record TransferLimits(long MaximumBytes = 256L * 1024 * 1024, int WaitSeconds = 180);
 public sealed record WindowsCommandProfile(string Id, CommandRule[] Commands, bool AllowProjectBinding = false);
+public sealed record ProjectEnvironmentAuthority(Guid ConnectionId, Guid? ProjectId = null);
 public sealed record RelaySettings(int Version, WslProfile[] Profiles, int MaximumConcurrency = 4, TransferLimits? Transfers = null,
-    WindowsCommandProfile[]? WindowsCommands = null);
+    WindowsCommandProfile[]? WindowsCommands = null, ProjectEnvironmentAuthority[]? ProjectEnvironmentAuthorities = null);
 
 public sealed class SettingsStore(string dataDirectory)
 {
@@ -57,6 +58,10 @@ public sealed class SettingsStore(string dataDirectory)
             throw new RelayException("invalid_configuration", "Windows command profiles require unique identifiers.");
         foreach (var profile in windows) ValidateCommands(profile.Commands,
             program => ScopedCommands.IsLocalWindowsPath(program) && program.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+        if (settings.ProjectEnvironmentAuthorities is { } authorities && (authorities.Length > 1000 ||
+            authorities.Any(item => item is null || item.ConnectionId == Guid.Empty || item.ProjectId == Guid.Empty) ||
+            authorities.Distinct().Count() != authorities.Length))
+            throw new RelayException("invalid_configuration", "WSL environment authorities require unique connection and project IDs.");
     }
 
     private static void ValidateCommands(CommandRule[]? commands, Func<string, bool> validProgram)

@@ -37,7 +37,9 @@ internal sealed class GitHubProjectApi(HttpClient http, GitHubConnectorSettings 
         return await BaseAsync(token);
     }
 
-    public async Task DemandPrivateRepositoryAsync(CancellationToken token)
+    public async Task DemandPrivateRepositoryAsync(CancellationToken token) => _ = await PrivateRepositoryAsync(token);
+
+    private async Task<JsonElement> PrivateRepositoryAsync(CancellationToken token)
     {
         var repo = (await ReadAsync("", token)).Body;
         if (!repo.GetProperty("full_name").GetString()!.Equals(settings.Repository, StringComparison.OrdinalIgnoreCase) ||
@@ -45,15 +47,13 @@ internal sealed class GitHubProjectApi(HttpClient http, GitHubConnectorSettings 
             settings.RepositoryId is { } id && repo.GetProperty("id").GetInt64() != id ||
             settings.RepositoryOwnerId is { } owner && repo.GetProperty("owner").GetProperty("id").GetInt64() != owner)
             throw new GitHubApiException("github_private_repository_required");
+        return repo;
     }
 
     internal async Task<(long Repository, long Owner)> VerifyOwnerApprovalAsync(long commentId, string approval, DateTimeOffset issued,
         CancellationToken token)
     {
-        var repo = (await ReadAsync("", token)).Body;
-        if (!repo.GetProperty("full_name").GetString()!.Equals(settings.Repository, StringComparison.OrdinalIgnoreCase) ||
-            repo.GetProperty("visibility").GetString() != "private")
-            throw new GitHubApiException("github_private_repository_required");
+        var repo = await PrivateRepositoryAsync(token);
         var owner = repo.GetProperty("owner").GetProperty("id").GetInt64();
         var comment = (await ReadAsync($"/issues/comments/{commentId}", token)).Body;
         var user = comment.GetProperty("user");
@@ -77,8 +77,31 @@ internal sealed class GitHubProjectApi(HttpClient http, GitHubConnectorSettings 
         return (result.Body.EnumerateArray().Select(comment => new GitHubComment(comment.GetProperty("id").GetInt64(),
             comment.GetProperty("user").ValueKind == JsonValueKind.Object ? comment.GetProperty("user").GetProperty("id").GetInt64() : 0,
             comment.GetProperty("created_at").GetDateTimeOffset(), comment.GetProperty("updated_at").GetDateTimeOffset(),
-            comment.GetProperty("body").GetString())).OrderBy(comment => comment.Id).ToArray(), result.ETag, result.More);
+            comment.GetProperty("body").GetString(),
+            comment.TryGetProperty("author_association", out var association) ? association.GetString() : null))
+            .OrderBy(comment => comment.Id).ToArray(), result.ETag, result.More);
     }
+
+    internal async Task<(long Comment, bool Approved)?> FindOwnerDecisionAsync(string approval, string refusal,
+        DateTimeOffset issued, CancellationToken token)
+    {
+        var repo = await PrivateRepositoryAsync(token);
+        var owner = repo.GetProperty("owner").GetProperty("id").GetInt64();
+        for (var page = 1; page <= 8; page++)
+        {
+            var comments = await CommentsAsync(issued, null, page, token);
+            var match = comments.Comments.FirstOrDefault(comment =>
+                (comment.Body?.Trim() == approval || comment.Body?.Trim() == refusal) &&
+                comment.Created >= issued.AddSeconds(-1) && comment.Created == comment.Updated &&
+                (comment.AuthorId == owner || comment.AuthorAssociation == "OWNER"));
+            if (match is not null) return (match.Id, match.Body?.Trim() == approval);
+            if (!comments.More) break;
+        }
+        return null;
+    }
+
+    internal async Task<long> PostOwnerApprovalRequestAsync(string body, CancellationToken token) =>
+        (await CallAsync(HttpMethod.Post, $"/issues/{settings.InboxIssue}/comments", token, new { body })).Body.GetProperty("id").GetInt64();
 
     public async Task<string> BaseAsync(CancellationToken token) =>
         (await ReadAsync("/git/ref/heads/" + settings.BaseBranch, token)).Body.GetProperty("object").GetProperty("sha").GetString()!;

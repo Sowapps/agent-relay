@@ -7,6 +7,8 @@
 
 Analyze feedback from the operator or a project agent immediately, without asking for GO. Read the relevant code, documentation and existing traces within the available access boundary. Establish the cause where evidence allows, identify the supported recovery or propose a fix, and retain the findings locally. Separate analysis from changes to code, services, sessions, data and permissions (evidence `2026-11-26-autonomous-feedback-analysis`).
 
+The Agent Relay maintainer develops, delivers, documents, and supports the application. For a consuming project, explain the available procedure or treat a missing capability as an application gap. Leave the project's configuration, assignments, sessions, and supervision to its responsible agent. See [Project autonomy](../../apps/agent-relay/doc/target-spec/functional/configuration.md#project-autonomy).
+
 Before implementation or operational changes, present a concise scope and wait for explicit GO. Information does not authorize execution
 (evidence `2026-10-28-work-starts-only-after-explicit-go`). Start a tracked objective and report its final consumption and duration.
 For work that can span compaction, retain the scoped GO, decisions, artifact locations and current checkpoint in a dated workstream record under `notes/workstreams/`.

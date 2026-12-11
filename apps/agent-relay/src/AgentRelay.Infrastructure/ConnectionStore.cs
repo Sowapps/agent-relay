@@ -116,7 +116,12 @@ public static class ProtectedSecret
         finally
         {
             for (var index = 0; index < input.Length; index++) Marshal.WriteByte(input.Data, index, 0);
-            Marshal.FreeHGlobal(input.Data); if (output.Data != IntPtr.Zero) LocalFree(output.Data);
+            Marshal.FreeHGlobal(input.Data);
+            if (output.Data != IntPtr.Zero)
+            {
+                for (var index = 0; index < output.Length; index++) Marshal.WriteByte(output.Data, index, 0);
+                LocalFree(output.Data);
+            }
         }
     }
 }

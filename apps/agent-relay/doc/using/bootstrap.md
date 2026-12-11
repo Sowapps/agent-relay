@@ -86,6 +86,10 @@ The application takes an exclusive offline ownership lock, or uses its authentic
 
 If another administrator changed configuration after request generation, regenerate/review rather than overwriting their additions. The example is for deliberate serialized administration, not a concurrent configuration transaction protocol. To add a second project, use a fresh request directory and rerun: the existing central configuration is merged again.
 
+### Authorize a WSL environment reviewer
+
+The host administrator registers a trusted reviewer once by adding `{"connectionId":"<reviewer-connection-uuid>"}` to `projectEnvironmentAuthorities` in the reviewed technical configuration. That authority is limited to WSL environment requests across projects and uses `list_host_environment_requests`. To authorize only one project, include `"projectId":"<project-uuid>"`. The latter connection must already be scoped to that project and uses `list_project_environment_requests`. Both decide through `decide_project_environment_request` and acquire no other project rights. Preserve the other profiles, authorities and settings. Apply an explicit `{"operation":"configure","configuration":{...}}` request with the administrative command in this section. Project managers cannot grant this host authority. See the [request and decision procedure](mcp-tools.md#request-a-wsl-environment-through-mcp).
+
 ### Grant native approval for one project
 
 Use the project and participant UUIDs returned by discovery. The designated principal needs `session.approval` on that project to decide a native prompt through MCP, in addition to management access on the session. Creating a principal or upgrading an installation does not add that grant.

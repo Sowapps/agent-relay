@@ -38,7 +38,8 @@ public sealed record GitHubConnectorSettings(Guid ProjectId, Guid SessionId, Gui
 internal sealed record GitHubMandate(int Version, string Kind, Guid Id, string Text, Guid? Recipient = null, Guid? InReplyTo = null);
 internal sealed record GitHubOperationMandate(int Version, string Kind, Guid Id, string Method, JsonElement Arguments);
 internal sealed record GitHubMandateClaim(long CommentId, long AuthorId, string Hash, Guid? Recipient = null, Guid? InReplyTo = null);
-internal sealed record GitHubComment(long Id, long AuthorId, DateTimeOffset Created, DateTimeOffset Updated, string? Body);
+internal sealed record GitHubComment(long Id, long AuthorId, DateTimeOffset Created, DateTimeOffset Updated, string? Body,
+    string? AuthorAssociation = null);
 internal sealed record GitHubJob(long? CommentId, long AuthorId, Guid RequestId, string? Text, string Stage = "queued", string? Pending = null,
     string? BaseSha = null, GitHubFileProof? File = null, long? PullRequest = null, string? Report = null, string? Outcome = null,
     DateTimeOffset? NextObservation = null, bool AttentionPublished = false, bool Attention = false, bool BranchReady = false,

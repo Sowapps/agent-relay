@@ -22,6 +22,14 @@ grants no file synchronization or implied identity of their contents (evidence `
 The MVP configuration is centralized in Agent Relay. Workspaces contain working files, not the authority that grants relay permissions. A possible workspace declaration can propose settings, but
 cannot grant rights or trigger a worker by itself (evidence `2026-10-28-central-configuration-and-extensible-model-are-accepted`).
 
+### Project autonomy
+
+The responsible project agent can perform and verify the full Agent Relay workflow for its own project through MCP, including onboarding, participants, workspaces, project permissions, connectors, and recovery. Routine project work requires no intervention by the Agent Relay maintainer (evidence `2026-12-11-agent-relay-maintainer-project-autonomy`).
+
+When a prerequisite requires a privileged decision, the responsible project agent submits the request through MCP, sees who is authorized to decide, tracks the outcome, and resumes and verifies the operation through MCP. Agent Relay correlates the authorized decision with the original project request. The project agent does not need a separate channel to submit or follow up on the request. An external provider may require its authorized account holder to consent on that provider's own surface. Agent Relay reflects that decision in MCP without exposing credentials (evidence `2026-12-11-project-authorization-requests-use-mcp`).
+
+Acceptance requires starting an isolated project with neither an allocatable WSL environment nor GitHub service access. Through MCP, its responsible agent can submit both requests, follow approval or refusal, and verify WSL workspace allocation and a session for Codex and Claude, plus activation of the authorized GitHub connector. Approval is limited to the requested project resources. A repeated request does not create a second approval or duplicate resources.
+
 ## Settings and project state
 
 General settings are independent of the last selected project. Their project directory lists active and archived projects with their status, opening and lifecycle actions, without project configuration forms. Configuration context belongs to a dedicated settings view inside each explicitly selected project (evidence `2026-11-01-project-settings-separation`).

@@ -13,6 +13,7 @@ public static class McpFacade
         ["agent-relay://docs/quickstart"]="agent-quickstart.md",
         ["agent-relay://docs/tools"]="mcp-tools.md",
         ["agent-relay://docs/bootstrap"]="bootstrap.md",
+        ["agent-relay://docs/github-connector"]="github-connector.md",
         ["agent-relay://docs/new-project-request"]="examples/new-project-request.ps1",
         ["agent-relay://docs/portable-release"]="portable-release.md"
     };

@@ -38,10 +38,16 @@ public sealed class GitHubProjectConnector
         github = new(http, settings, clock, Account);
     }
 
-    public object Status()
+    public object Status() => Status(statePath, settings, traffic);
+
+    internal static object ReadStatus(string data, GitHubConnectorSettings settings, TimeProvider clock) =>
+        Status(Path.Combine(ConnectorDirectory(data, settings), "state.json"), settings,
+            new GitHubTraffic(Path.Combine(data, "github"), settings.MaximumCallsPerMinute, clock));
+
+    private static object Status(string statePath, GitHubConnectorSettings settings, GitHubTraffic traffic)
     {
         RuntimePaths.DemandPrivatePath(statePath);
-        var saved = Load();
+        var saved = Load(statePath, settings);
         var shared = traffic.Status;
         var retryAt = shared > saved.ThrottledUntil || saved.ThrottledUntil is null ? shared : saved.ThrottledUntil;
         return new
@@ -318,7 +324,10 @@ public sealed class GitHubProjectConnector
             await relay.CheckScopeAsync(token);
             var call = ProjectOperationCall.Resolve(operation.Method, operation.Arguments, operation.Id);
             if (call.Action.Name is "create_project" or "invite_project_connection" or "revoke_project_connection" or "attach_project" or
-                "configure_project_github" or "approve_project_github" or "set_project_github_state")
+                "configure_project_github" or "approve_project_github" or "set_project_github_state" or "request_project_github_owner_approval" or
+                "refresh_project_github_approval" or
+                "begin_project_github_credential" or "set_project_github_credential" or "revoke_project_github_credential" or
+                "decide_project_environment_request")
                 throw new RelayException("capability_denied", "Project creation and connection binding require the participant's direct MCP connection.", false);
             if ((call.Action.ProjectId ?? call.Action.Query?.ProjectId) is { } project && project != settings.ProjectId)
                 throw new RelayException("capability_denied", "This connector is scoped to a different project.", false);
@@ -503,7 +512,9 @@ public sealed class GitHubProjectConnector
         return job;
     }
 
-    private GitHubState Load()
+    private GitHubState Load() => Load(statePath, settings);
+
+    private static GitHubState Load(string statePath, GitHubConnectorSettings settings)
     {
         var loaded = File.Exists(statePath) ? GitHubStateFile.Read<GitHubState>(statePath)
             : new GitHubState(settings.Fingerprint, settings.AcceptAfter);

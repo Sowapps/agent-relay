@@ -10,7 +10,8 @@ public sealed record ProjectAction(string Name, Guid? ProjectId = null, Guid? En
     Guid[]? AdditionalWorkspaces = null, SessionWorkspaceChange? WorkspaceChange = null, int? DeliveryWaitSeconds = null,
     TerminalInput? TerminalInput = null, Guid? CorrelationId = null, Guid? InReplyTo = null, Guid? ConnectionId = null,
     ProjectParticipantChange? ParticipantChange = null, ProjectWorkspaceChange? WorkspaceDefinition = null,
-    ProjectGitHubChange? GitHubChange = null, long? GitHubApprovalComment = null);
+    ProjectGitHubChange? GitHubChange = null, long? GitHubApprovalComment = null, string? EnvironmentParent = null,
+    string? SealedGitHubCredential = null);
 public sealed record ProjectReply(ProjectConfiguration? Configuration = null, SessionSnapshot? Session = null, WorkRecord? Operation = null,
     ReadPage<SessionSnapshot>? Sessions = null, ReadPage<WorkRecord>? Operations = null, ReadPage<InboxMessage>? Messages = null, HostReport? Host = null, ReadPage<WorkEvent>? Events = null, TransferPartial? Partial = null, RelayProject? Project = null,
     CancellationProgress? Cancellation = null, SessionTerminal? Terminal = null, TerminalSignalReceipt? TerminalSignal = null,
@@ -18,7 +19,9 @@ public sealed record ProjectReply(ProjectConfiguration? Configuration = null, Se
     ReactionTarget[]? ReactionTargets = null, ReactionRun[]? ReactionRuns = null, SessionActivityObservation? SessionActivity = null,
     DeliveryProgress? Delivery = null, InboxMessage? Message = null, ParticipantMessageStatus? ParticipantMessage = null,
     ProjectLinkView? ProjectLink = null, ProjectSetupView? ProjectSetup = null, ProjectEnvironmentView[]? ProjectEnvironments = null,
-    ProjectParticipantView? Participant = null, ProjectWorkspaceView? Workspace = null, ProjectGitHubView? GitHub = null)
+    ProjectParticipantView? Participant = null, ProjectWorkspaceView? Workspace = null, ProjectGitHubView? GitHub = null,
+    RequestableProjectEnvironment[]? RequestableEnvironments = null, ProjectEnvironmentRequestView[]? EnvironmentRequests = null,
+    ProjectEnvironmentRequestView? EnvironmentRequest = null, ProjectGitHubCredentialOffer? GitHubCredentialOffer = null)
 {
     internal static ProjectReply WithCancellation(WorkRecord operation) => new(Operation: operation,
         Cancellation: CancellationProgress.From(operation), Approval: ApprovalProgress.From(operation), Delivery: DeliveryProgress.From(operation));
@@ -102,6 +105,7 @@ public sealed class ProjectCoordinator : IAsyncDisposable
     private readonly SettingsStore technical;
     private readonly ProjectOnboarding onboarding;
     private readonly ProjectResources resources;
+    private readonly ProjectEnvironmentRequests environmentRequests;
     private readonly Task githubLoop;
     private readonly HttpClient? githubHttp;
     private readonly ProjectGitHubIntegration github;
@@ -110,15 +114,16 @@ public sealed class ProjectCoordinator : IAsyncDisposable
         : this(dataDirectory, reportError, new PromotionAdmission(dataDirectory)) { }
 
     internal ProjectCoordinator(string dataDirectory, Action<Exception>? reportError, PromotionAdmission promotion,
-        HttpClient? githubHttp = null)
+        HttpClient? githubHttp = null, Func<string, HttpClient>? createProjectGitHubClient = null)
     {
         Settings = new(dataDirectory); var database = new RelayDatabase(dataDirectory); store = new(database);
         observation = new(database);
         technical = new SettingsStore(dataDirectory);
         onboarding = new(dataDirectory);
-        resources = new(dataDirectory, technical);
+        environmentRequests = new(dataDirectory, technical, TimeProvider.System);
+        resources = new(dataDirectory, technical, environmentRequests);
         this.githubHttp = githubHttp;
-        github = new(dataDirectory, Settings, githubHttp, TimeProvider.System);
+        github = new(dataDirectory, Settings, githubHttp, TimeProvider.System, createProjectGitHubClient);
         githubLoop = RunBackgroundSweepAsync(promotion, github.SweepAsync, reportError);
         WorkService? activity = null;
         var native = NativeAdapterComposition.Create(dataDirectory, technical, Settings, store, id => activity?.IsSessionActive(id) ?? false);
@@ -259,6 +264,36 @@ public sealed class ProjectCoordinator : IAsyncDisposable
         { return false; }
     }
 
+    private async Task<ProjectReply> DispatchEnvironmentRequestAsync(AuthenticatedConnection connection, Guid project,
+        ProjectAction action, CancellationToken token)
+    {
+        var caller = connection.Caller;
+        var hostAuthority = HasEnvironmentAuthority(connection) || caller.ProjectIds.Contains(project) &&
+            (technical.Load().ProjectEnvironmentAuthorities ?? []).Contains(new(connection.ConnectionId, project));
+        if (action.Name == "decide_project_environment_request")
+        {
+            if (!hostAuthority) throw new RelayException("capability_denied", "This decision requires a host-authorized connection for this project.", false);
+        }
+        else if (action.Name != "list_project_environment_requests" || !hostAuthority)
+            Settings.DemandProjectManager(Settings.Load(), caller, project);
+
+        if (action.Name == "list_project_environment_requests")
+            return new(EnvironmentRequests: await environmentRequests.ListAsync(project, token));
+        if (action.RequestId is not { } id || id == Guid.Empty)
+            throw new RelayException("invalid_request", "Select an environment request ID.", false);
+        using var admission = Application.Admission.EnterWork(project);
+        var actor = connection.ConnectionId == Guid.Empty ? caller.EndpointId : connection.ConnectionId;
+        return new(EnvironmentRequest: await environmentRequests.MutateAsync(project, async () =>
+            action.Name == "request_project_environment"
+                ? await environmentRequests.SubmitAsync(project, id, actor, action.DisplayName ?? "", token)
+                : await environmentRequests.DecideAsync(project, id, actor,
+                    action.Name == "cancel_project_environment_request" ? "cancelled" : action.State ?? "",
+                    action.ExpectedState ?? "", action.Text, action.EnvironmentParent, token), token));
+    }
+
+    private bool HasEnvironmentAuthority(AuthenticatedConnection connection) => connection.Administrator ||
+        (technical.Load().ProjectEnvironmentAuthorities ?? []).Contains(new(connection.ConnectionId));
+
     private async Task<ProjectReply> DispatchCoreAsync(AuthenticatedConnection connection, ProjectAction action, CancellationToken token)
     {
         var caller = connection.Caller;
@@ -275,7 +310,30 @@ public sealed class ProjectCoordinator : IAsyncDisposable
                 Required(action.ConnectionId, "connectionId"), token));
         if (action.Name == "attach_project")
             return new(ProjectLink: await onboarding.AttachAsync(connection, Required(action.ProjectId, "projectId"), token));
-        if (action.Name is "get_project_github" or "configure_project_github" or "approve_project_github" or "set_project_github_state")
+        if (action.Name == "list_host_environment_requests")
+        {
+            if (!HasEnvironmentAuthority(connection))
+                throw new RelayException("capability_denied", "The host WSL review queue requires a host-authorized connection.", false);
+            return new(EnvironmentRequests: await environmentRequests.PendingForHostAsync(token));
+        }
+        if (action.Name is "list_project_environment_requests" or "request_project_environment" or
+            "cancel_project_environment_request" or "decide_project_environment_request")
+            return await DispatchEnvironmentRequestAsync(connection, Required(action.ProjectId, "projectId"), action, token);
+        if (action.Name is "begin_project_github_credential" or "set_project_github_credential" or "revoke_project_github_credential")
+        {
+            ProjectOnboarding.DemandParticipant(connection);
+            var project = Required(action.ProjectId, "projectId");
+            return action.Name switch
+            {
+                "begin_project_github_credential" => new(GitHubCredentialOffer: await github.BeginCredentialAsync(caller, project,
+                    Required(action.RequestId, "requestId"), action.ExpectedState ?? "", token)),
+                "set_project_github_credential" => new(GitHub: await github.SetCredentialAsync(caller, project,
+                    Required(action.RequestId, "requestId"), action.SealedGitHubCredential ?? "", token)),
+                _ => new(GitHub: await github.RevokeCredentialAsync(caller, project, action.ExpectedState ?? "", token))
+            };
+        }
+        if (action.Name is "get_project_github" or "configure_project_github" or "approve_project_github" or "set_project_github_state" or
+            "request_project_github_owner_approval" or "refresh_project_github_approval")
         {
             ProjectOnboarding.DemandParticipant(connection);
             var project = Required(action.ProjectId, "projectId");
@@ -286,6 +344,9 @@ public sealed class ProjectCoordinator : IAsyncDisposable
                     throw new RelayException("invalid_request", "Expected GitHub connector settings.", false), token),
                 "approve_project_github" => await github.ApproveAsync(caller, project, action.GitHubApprovalComment ??
                     throw new RelayException("invalid_request", "Expected the repository owner's comment ID.", false), action.ExpectedState ?? "", token),
+                "request_project_github_owner_approval" => await github.RequestOwnerApprovalAsync(caller, project,
+                    Required(action.RequestId, "requestId"), action.ExpectedState ?? "", token),
+                "refresh_project_github_approval" => await github.RefreshOwnerApprovalAsync(caller, project, action.ExpectedState ?? "", token),
                 _ => await github.SetStateAsync(caller, project, action.State ?? "", action.ExpectedState ?? "", token)
             });
         }
@@ -298,7 +359,8 @@ public sealed class ProjectCoordinator : IAsyncDisposable
             if (action.Name == "get_project_environments")
             {
                 Settings.DemandProjectManager(Settings.Load(), caller, project);
-                return new(ProjectEnvironments: resources.Environments());
+                return new(ProjectEnvironments: await resources.EnvironmentsAsync(project, token),
+                    RequestableEnvironments: environmentRequests.Candidates());
             }
             using var admission = Application.Admission.Enter(project);
             var endpoint = Required(action.EndpointId, "endpointId");

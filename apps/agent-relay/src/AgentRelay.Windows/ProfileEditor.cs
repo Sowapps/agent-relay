@@ -14,9 +14,11 @@ internal sealed class ProfileEditor : Form
     private readonly int maximumConcurrency;
     private readonly TransferLimits? transfers;
     private readonly WindowsCommandProfile[]? windowsCommands;
+    private readonly ProjectEnvironmentAuthority[]? projectEnvironmentAuthorities;
     private readonly UiActionStates pendingActions;
     private readonly Label preparation = UiTheme.Label("", 9, muted: true);
-    internal RelaySettings Settings => new(1, profiles.Items.Cast<WslProfile>().ToArray(), maximumConcurrency, transfers, windowsCommands);
+    internal RelaySettings Settings => new(1, profiles.Items.Cast<WslProfile>().ToArray(), maximumConcurrency, transfers, windowsCommands,
+        projectEnvironmentAuthorities);
 
     public ProfileEditor(RelaySettings settings, string dataDirectory)
     {
@@ -24,6 +26,7 @@ internal sealed class ProfileEditor : Form
         maximumConcurrency = settings.MaximumConcurrency;
         transfers = settings.Transfers;
         windowsCommands = settings.WindowsCommands;
+        projectEnvironmentAuthorities = settings.ProjectEnvironmentAuthorities;
         pendingActions = new(error => preparation.Text = UserMessages.Error(error));
         UiTheme.Apply(this);
         Text = "Profils · Agent Relay"; Size = new Size(980, 760); MinimumSize = new Size(880, 680); StartPosition = FormStartPosition.CenterParent;
@@ -109,7 +112,8 @@ internal sealed class ProfileEditor : Form
             var previousCommands = previous?.Commands ?? [];
             var profile = new WslProfile(id, name.Text, distribution.Text, user.Text, root.Text, type,
                 type == "command" ? new[] { new CommandRule(previousCommands.FirstOrDefault()?.Id ?? "list", previousCommands.FirstOrDefault()?.Name ?? "Commande autorisée", program.Text,
-                    arguments.Lines.Where(line => line.Length > 0).ToArray()) }.Concat(previousCommands.Skip(1)).ToArray() : [], localWork.Checked, previous?.Workspace, string.IsNullOrWhiteSpace(executable.Text) ? null : executable.Text.Trim());
+                    arguments.Lines.Where(line => line.Length > 0).ToArray()) }.Concat(previousCommands.Skip(1)).ToArray() : [], localWork.Checked, previous?.Workspace,
+                string.IsNullOrWhiteSpace(executable.Text) ? null : executable.Text.Trim(), previous?.ProjectWorkspaceRoot);
             var proposed = Settings.Profiles.Where(item => item.Id != id).Append(profile).ToArray();
             SettingsStore.Validate(new(1, proposed));
             var index = profiles.SelectedIndex;

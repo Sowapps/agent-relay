@@ -29,7 +29,7 @@ with (output/'facade.stderr.log').open('w',encoding='utf-8') as errors:
     try:
         resources=client.call('resources/list')['resources']
         guides={resource['uri']:client.call('resources/read',{'uri':resource['uri']})['contents'][0]['text'] for resource in resources}
-        assert set(guides)=={'agent-relay://docs/quickstart','agent-relay://docs/tools','agent-relay://docs/bootstrap','agent-relay://docs/new-project-request','agent-relay://docs/portable-release'}
+        assert set(guides)=={'agent-relay://docs/quickstart','agent-relay://docs/tools','agent-relay://docs/bootstrap','agent-relay://docs/github-connector','agent-relay://docs/new-project-request','agent-relay://docs/portable-release'}
         example=(root/'apps/agent-relay/doc/using/examples/new-project-request.ps1').read_text(encoding='utf-8-sig')
         assert guides['agent-relay://docs/new-project-request'].replace('\r\n','\n')==example.replace('\r\n','\n')
         assert next(resource for resource in resources if resource['uri']=='agent-relay://docs/new-project-request')['mimeType']=='text/plain'

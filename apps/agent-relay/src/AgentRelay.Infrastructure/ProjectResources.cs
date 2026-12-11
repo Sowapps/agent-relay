@@ -11,27 +11,31 @@ public sealed record ProjectParticipantChange(string Name, string Role, string E
 public sealed record ProjectWorkspaceChange(string Name, string ExpectedRevision);
 
 /// <summary>Allocates only relay-owned directories in explicitly available environments.</summary>
-internal sealed class ProjectResources(string data, SettingsStore technical)
+internal sealed class ProjectResources(string data, SettingsStore technical, ProjectEnvironmentRequests requests)
 {
     private sealed record Environment(ProjectEnvironmentView View, string Binding, WslProfile? Wsl = null);
 
-    private Environment[] Available()
+    private async Task<Environment[]> AvailableAsync(Guid project, CancellationToken token)
     {
         var settings = technical.Load();
+        var roots = await requests.RootsAsync(project, settings.Profiles, token);
+        var profiles = settings.Profiles.Select(profile => roots.TryGetValue(profile.Id, out var root)
+            ? profile with { ProjectWorkspaceRoot = root } : profile);
         return [
             new(new("local", "local-files", "Local project files"), "local"),
-            ..settings.Profiles.Where(item => item.ProjectWorkspaceRoot is not null).Select(item =>
+            ..profiles.Where(item => item.ProjectWorkspaceRoot is not null).Select(item =>
                 new Environment(new("wsl:" + item.Id, item.Client == "command" ? "wsl-command" : "wsl-agent", item.Name), item.Id, item)),
             ..(settings.WindowsCommands ?? []).Where(item => item.AllowProjectBinding).Select(item =>
                 new Environment(new("windows:" + item.Id, "windows-command", item.Id), item.Id))
         ];
     }
 
-    internal ProjectEnvironmentView[] Environments() => Available().Select(item => item.View).ToArray();
+    internal async Task<ProjectEnvironmentView[]> EnvironmentsAsync(Guid project, CancellationToken token) =>
+        (await AvailableAsync(project, token)).Select(item => item.View).ToArray();
 
-    internal RelayEndpoint Endpoint(Guid project, Guid id, string name, string environment)
+    internal async Task<RelayEndpoint> EndpointAsync(Guid project, Guid id, string name, string environment, CancellationToken token)
     {
-        var selected = Available().SingleOrDefault(item => item.View.Id == environment) ??
+        var selected = (await AvailableAsync(project, token)).SingleOrDefault(item => item.View.Id == environment) ??
             throw new RelayException("project_environment_unavailable", "Select an available project environment.", false);
         return new(id, name, selected.View.Adapter, selected.Binding, project);
     }
@@ -40,7 +44,7 @@ internal sealed class ProjectResources(string data, SettingsStore technical)
     {
         if (endpoint.ManagedProjectId != project)
             throw new RelayException("capability_denied", "Workspace allocation requires a participant created in this project.", false);
-        var environment = Available().SingleOrDefault(item => item.View.Adapter == endpoint.AdapterId && item.Binding == endpoint.BindingId) ??
+        var environment = (await AvailableAsync(project, token)).SingleOrDefault(item => item.View.Adapter == endpoint.AdapterId && item.Binding == endpoint.BindingId) ??
             throw new RelayException("project_environment_unavailable", "The participant's environment is no longer available for allocation.", false);
         string location;
         if (environment.Wsl is { } wsl)
@@ -50,12 +54,7 @@ internal sealed class ProjectResources(string data, SettingsStore technical)
                 throw new RelayException("project_environment_unavailable", "The registered WSL workspace root is invalid.", false);
             await DemandCanonicalWslPathAsync(wsl, root, token);
             location = root + "/" + project.ToString("N") + "-" + id.ToString("N");
-            _ = await WslAsync(wsl, ["/usr/bin/mkdir", "-m", "700", "--", location], token);
-            await DemandCanonicalWslPathAsync(wsl, location, token);
-            var uid = await WslAsync(wsl, ["/usr/bin/id", "-u"], token);
-            var access = await WslAsync(wsl, ["/usr/bin/stat", "--format=%u:%a", "--", location], token);
-            if (uid.ExitCode != 0 || access.ExitCode != 0 || access.Output.Trim() != uid.Output.Trim() + ":700")
-                throw new RelayException("workspace_unavailable", "The allocated WSL directory must be private and owned by its registered user.", false);
+            await EnsurePrivateWslDirectoryAsync(wsl, location, token);
         }
         else
         {
@@ -72,6 +71,26 @@ internal sealed class ProjectResources(string data, SettingsStore technical)
         return workspace;
     }
 
+    internal static async Task<string> PrepareProjectRootAsync(WslProfile profile, Guid project, string? parent, CancellationToken token)
+    {
+        if (parent is null || !ValidWslRoot(parent) || !ValidWslRoot(parent + "/agent-relay-" + project.ToString("N") + "-" + profile.Id))
+            throw new RelayException("invalid_request", "The host administrator must choose an existing canonical WSL workspace parent.", false);
+        await DemandCanonicalWslPathAsync(profile, parent, token);
+        var root = parent + "/agent-relay-" + project.ToString("N") + "-" + profile.Id;
+        await EnsurePrivateWslDirectoryAsync(profile, root, token);
+        return root;
+    }
+
+    private static async Task EnsurePrivateWslDirectoryAsync(WslProfile profile, string path, CancellationToken token)
+    {
+        _ = await WslAsync(profile, ["/usr/bin/mkdir", "-m", "700", "--", path], token);
+        await DemandCanonicalWslPathAsync(profile, path, token);
+        var uid = await WslAsync(profile, ["/usr/bin/id", "-u"], token);
+        var access = await WslAsync(profile, ["/usr/bin/stat", "--format=%u:%a:%F", "--", path], token);
+        if (uid.ExitCode != 0 || access.ExitCode != 0 || access.Output.Trim() != uid.Output.Trim() + ":700:directory")
+            throw new RelayException("workspace_unavailable", "The allocated WSL directory must be private and owned by its registered user.", false);
+    }
+
     private static async Task DemandCanonicalWslPathAsync(WslProfile profile, string path, CancellationToken token)
     {
         var result = await WslAsync(profile, ["/usr/bin/realpath", "--canonicalize-existing", "--", path], token);
@@ -80,7 +99,7 @@ internal sealed class ProjectResources(string data, SettingsStore technical)
     }
 
     private static Task<ProcessOutput> WslAsync(WslProfile profile, string[] arguments, CancellationToken token) =>
-        LocalProcess.RunAsync("wsl.exe", ["-d", profile.Distribution, "-u", profile.User, "--exec", ..arguments],
+        LocalProcess.RunAsync("wsl.exe", ["-d", profile.Distribution, "-u", profile.User, "--exec", "/usr/bin/env", "LC_ALL=C", ..arguments],
             "", TimeSpan.FromSeconds(10), token);
 
     internal static string Name(string input)

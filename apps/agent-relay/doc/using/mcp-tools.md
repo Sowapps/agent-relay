@@ -36,13 +36,30 @@ An authenticated participant can create an isolated project and become its respo
 4. To invite an existing MCP agent, obtain its connection ID from its own connection status. Call `invite_project_connection` with the project and that ID. The recipient calls `attach_project` with the project ID. The initial membership carries no operational rights. The responsible participant can revoke this added link with `revoke_project_connection`. Other project links remain in place.
 5. To connect a private GitHub inbox, follow the [project connector setup](github-connector.md#configure-a-project-connector-via-mcp). Use direct MCP for creation, connection linking and connector setup.
 
-Local file allocation is available by default. WSL allocation uses a host-registered profile with `projectWorkspaceRoot`. That directory must already exist and be canonical; Agent Relay creates a private, scoped subdirectory inside it. Windows command profiles appear only when their existing host configuration explicitly allows project binding. For a legacy workspace outside those managed directories, use an existing host-approved mapping. Registration through MCP does not grant filesystem access outside the selected environment.
+Local file allocation is available by default. Windows command profiles appear when the host explicitly allows project binding. For a legacy workspace outside those managed directories, use an existing host-approved mapping. Registration through MCP does not grant filesystem access outside the selected environment.
+
+### Request a WSL environment through MCP
+
+1. For the existing project, call `get_project_environments`. If the required Codex or Claude environment already appears in `projectEnvironments`, use it directly. Otherwise choose a profile from `requestableEnvironments`.
+2. Call `request_project_environment` with `project_id`, a durable `request_id`, and the selected `profile`. Keep the returned ID. Equivalent pending requests reuse the existing request. Use `list_project_environment_requests` to see the revision, decision, reason and next action. Use `cancel_project_environment_request` to withdraw a pending request, with its current revision and a reason. Requests expire after 24 hours; request again with a fresh ID after a refusal, expiry or change of profile.
+3. The host-authorized connection for that project reads the same queue and calls `decide_project_environment_request` with its revision and an approval or refusal. Approval selects an existing canonical parent writable by the profile's WSL account; Agent Relay creates a private directory specific to the project and profile. Refusals include a reason. Host authority is assigned separately from project permissions; see [administrator setup](bootstrap.md#authorize-a-wsl-environment-reviewer).
+4. On approval, re-read `get_project_environments`, then use the existing participant and workspace operations. Existing host-approved roots and existing workspaces are retained. The host selects separate WSL accounts where isolation from native processes sharing one Linux account is required.
 
 ## Project work operations
 
 | Operation | Required arguments | Optional arguments / effect |
 | --- | --- | --- |
 | list_projects | none | Authorized contexts and explicit rights |
+| list_host_environment_requests | none | Pending WSL requests for a registered host reviewer |
+| list_project_environment_requests | project_id | Retained requests for the selected project |
+| request_project_environment | project_id, request_id, profile | Request a Codex or Claude WSL environment |
+| cancel_project_environment_request | project_id, request_id, expected_revision, reason | Withdraw a pending WSL request |
+| decide_project_environment_request | project_id, request_id, expected_revision, decision | Host reviewer only. Approval needs workspace_parent, refusal needs reason |
+| begin_project_github_credential | project_id, request_id, expected_revision | Open sealed credential entry for a connector |
+| set_project_github_credential | project_id, request_id, sealed_credential | Validate and retain the sealed credential for the project |
+| revoke_project_github_credential | project_id, expected_revision | Pause and remove the connector credential |
+| request_project_github_owner_approval | project_id, request_id, expected_revision | Deliver the private approval request or observe a retained delivery |
+| refresh_project_github_approval | project_id, expected_revision | Verify the repository owner's decision |
 | set_project_state | project_id, state, expected_state | Explicit project.manage grant; active/archived transition, guarded preflight; never stops or replays work |
 | get_project_access | project_id, endpoint_id | Read one participant's operational grants and revision with project.access.manage |
 | set_project_access | project_id, endpoint_id, expected_revision, capabilities, workspaces, command_ids, all_message_targets, message_targets, session_mandates | Replace one participant's operational grants with project.access.manage |

@@ -7,10 +7,17 @@ namespace AgentRelay.Infrastructure;
 public static class GitHubHttpClient
 {
     public const string CredentialVariable = "AGENT_RELAY_GITHUB_TOKEN";
+    private static readonly HttpClientHandler ProjectHandler = new() { AllowAutoRedirect = false, UseCookies = false };
 
     public static HttpClient Create(string credential)
+        => Create(new HttpClientHandler { AllowAutoRedirect = false }, credential, disposeHandler: true);
+
+    internal static HttpClient CreateProject(string credential)
+        => Create(ProjectHandler, credential, disposeHandler: false);
+
+    private static HttpClient Create(HttpMessageHandler handler, string credential, bool disposeHandler)
     {
-        var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        var client = new HttpClient(handler, disposeHandler)
         {
             BaseAddress = new("https://api.github.com/"),
             Timeout = TimeSpan.FromSeconds(20),

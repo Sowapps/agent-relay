@@ -20,7 +20,7 @@ For a downloaded Windows ZIP, start with [portable installation](portable-releas
 
 ## Before a relay/project exists
 
-For an unprepared machine, missing relay, project addition or helping a human configure the application, follow [Bootstrap and administration](bootstrap.md), also served as `agent-relay://docs/bootstrap`. It separates authorized local administration from ordinary MCP participant rights, provides an additive request example, and explains the exact UI paths. A scoped MCP connection alone cannot deploy a host, create a project or grant itself access.
+Use [self-service project setup](mcp-tools.md#self-service-project-setup) to create or configure your project through MCP. [Bootstrap and administration](bootstrap.md), also served as `agent-relay://docs/bootstrap`, covers installing the application, preparing a host and authorizing its reviewers. A scoped project connection can request host resources through MCP. Deploying a host and assigning host reviewers are administrative actions.
 
 ## Identify your interface
 

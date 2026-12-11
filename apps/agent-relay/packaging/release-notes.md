@@ -1,4 +1,8 @@
-# Agent Relay v1.2.17
+# Agent Relay v1.2.18-rc.1
+
+Project managers can request and follow WSL environment approval through MCP and allocate a workspace once the profile is approved. A host-authorized reviewer can decide requests from MCP without gaining unrelated project capabilities.
+
+Project managers can configure, replace and revoke protected GitHub credentials through MCP, submit the repository approval request and verify its decision. Legacy bindings retain their previous host credential until explicitly changed. New bindings use a project credential.
 
 Authenticated MCP clients can create an isolated project, attach their connection and manage its participants, workspaces and operational grants. A project responsible can set up the private GitHub connector through MCP with the repository owner's approval and reuse the retained configuration across restarts.
 

@@ -10,6 +10,8 @@ internal static class Program
     {
         try
         {
+            if (arguments.FirstOrDefault() == "seal-github-credential")
+                return GitHubCredentialCommand.Run(arguments);
             var options = LaunchOptions.Parse(arguments);
             if (options.Mode is "mcp" or "mcp-worker" or "mcp-stable-worker" or "mcp-contract" or "mcp-operations" or "portable-layout" or "startup-entry" or "maintenance-idle" or "wsl-maintenance" or "installation-update" or "mcp-connections" or "github-connector")
             {
@@ -126,7 +128,8 @@ internal static class Program
             if (options.InputFile is null) throw new ArgumentException("Administrative maintenance requires an explicit input file.");
             var text = await File.ReadAllTextAsync(options.InputFile);
             var request = RelayJson.Deserialize<PipeRequest>(text);
-            if (request.Operation is not ("configure_projects" or "connection")) throw new ArgumentException("Only explicit project configuration and connection maintenance are accepted.");
+            if (request.Operation is not ("configure_projects" or "connection" or "configure"))
+                throw new ArgumentException("Only explicit technical settings, project configuration and connection maintenance are accepted.");
             Directory.CreateDirectory(options.DataDirectory);
             FileStream? ownership = null;
             try { ownership = RelayLocation.OpenHostOwnership(options.DataDirectory); }
@@ -138,6 +141,14 @@ internal static class Program
             using (ownership)
             {
                 var connections = new ConnectionStore(options.DataDirectory); connections.EnsureAdministrator();
+                if (request.Operation == "configure")
+                {
+                    if (request.Configuration is null) throw new ArgumentException("Expected full technical settings.");
+                    var settings = new SettingsStore(options.DataDirectory);
+                    settings.Save(request.Configuration);
+                    Console.WriteLine(RelayJson.Serialize(new PipeResponse(Configuration: settings.Load())));
+                    return 0;
+                }
                 Console.WriteLine(RelayJson.Serialize(await ProjectMaintenance.ApplyAsync(options.DataDirectory, request, CancellationToken.None))); return 0;
             }
         }

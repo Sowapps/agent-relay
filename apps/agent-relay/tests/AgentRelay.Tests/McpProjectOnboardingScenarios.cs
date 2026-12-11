@@ -60,9 +60,12 @@ internal static class McpProjectOnboardingScenarios
         if (wsl is { } native)
         {
             Check(native.Root.StartsWith("/tmp/agent-relay-mcp-onboarding.", StringComparison.Ordinal), "Require an isolated qualification root.");
-            new SettingsStore(data).Save(new(1, [new("fixture", "Isolated WSL", native.Distribution, native.User,
-                RuntimePaths.NativeSession(Guid.NewGuid()), "codex", [], NativeExecutable: nativeSession is null ? null : native.Root + "/agent",
-                ProjectWorkspaceRoot: native.Root)]));
+            new SettingsStore(data).Save(new(1, [
+                new("fixture", "Isolated WSL Codex", native.Distribution, native.User,
+                    RuntimePaths.NativeSession(Guid.NewGuid()), "codex", [], NativeExecutable: nativeSession is null ? null : native.Root + "/agent"),
+                new("fixture-claude", "Isolated WSL Claude", native.Distribution, native.User,
+                    RuntimePaths.NativeSession(Guid.NewGuid()), "claude", [])],
+                ProjectEnvironmentAuthorities: [new(peerConnection)]));
         }
         var bindings = new ConnectionStore(data);
         await bindings.CreateAsync(ownerConnection, owner, [old], false, token);
@@ -73,6 +76,14 @@ internal static class McpProjectOnboardingScenarios
         VerifyCredentialRestart(data);
         using var remote = new Remote();
         HttpClient Client() => new(remote, false) { BaseAddress = new("https://api.github.com/") };
+        const string fixtureCredential = "github_pat_fixture_project_only_0001";
+        HttpClient ProjectClient(string credential)
+        {
+            Check(credential == fixtureCredential, "GitHub receives only the explicitly supplied project credential");
+            var client = Client();
+            client.DefaultRequestHeaders.Authorization = new("Bearer", credential);
+            return client;
+        }
         var errors = new ConcurrentQueue<Exception>();
         Guid project;
         var create = new { request_id = newProjectRequest, name = "MCP project fixture" };
@@ -90,7 +101,7 @@ internal static class McpProjectOnboardingScenarios
         static string Revision(JsonElement result, string name) => result.GetProperty(name).GetProperty("revision").GetString()!;
         static string State(JsonElement result) => result.GetProperty("gitHub").GetProperty("state").GetString()!;
 
-        await using (var host = RelayRuntime.Start(data, errors.Enqueue, Client()))
+        await using (var host = RelayRuntime.Start(data, errors.Enqueue, Client(), ProjectClient))
         {
             var created = await Manage("create_project", create);
             Check(Error(created) is null, created.GetRawText());
@@ -112,7 +123,7 @@ internal static class McpProjectOnboardingScenarios
                 "existing GitHub connector cannot see new projects attached to its login");
         }
 
-        await using (var host = RelayRuntime.Start(data, errors.Enqueue, Client()))
+        await using (var host = RelayRuntime.Start(data, errors.Enqueue, Client(), ProjectClient))
         {
             Check((await Manage("create_project", create)).GetProperty("project").GetProperty("id").GetGuid() == project, "project retained after restart");
             var endpoint = Guid.NewGuid();
@@ -144,6 +155,12 @@ internal static class McpProjectOnboardingScenarios
             Check(Error(denial) == "capability_denied", "invitation does not imply project management");
             if (wsl is { } nativeEnvironment)
             {
+                var before = await Manage("get_project_environments", new { project_id = project });
+                Check(before.GetProperty("projectEnvironments").GetArrayLength() == 1, "No WSL root is configured for the test project");
+                await ApproveEnvironmentAsync("fixture");
+                await ApproveEnvironmentAsync("fixture-claude");
+                var after = await Manage("get_project_environments", new { project_id = project });
+                Check(after.GetProperty("projectEnvironments").GetArrayLength() == 3, "Both approved WSL profiles are visible");
                 var nativeEndpoint = Guid.NewGuid();
                 var nativeWorkspace = Guid.NewGuid();
                 var result = await Manage("put_project_participant", new { project_id = project, endpoint_id = nativeEndpoint,
@@ -156,9 +173,37 @@ internal static class McpProjectOnboardingScenarios
                 var allocatedAgain = await Manage("put_project_workspace", args);
                 Check(Revision(allocated, "workspace") == Revision(allocatedAgain, "workspace"), "repeat preserves the allocated workspace");
                 var path = allocated.GetProperty("workspace").GetProperty("workspace").GetProperty("location").GetString();
-                Check(path == nativeEnvironment.Root + "/" + project.ToString("N") + "-" + nativeWorkspace.ToString("N"), "WSL directory is scoped to the test project");
+                Check(path == nativeEnvironment.Root + "/agent-relay-" + project.ToString("N") + "-fixture/" +
+                    project.ToString("N") + "-" + nativeWorkspace.ToString("N"), "WSL directory is scoped to the test project");
                 Console.WriteLine("MCP_PROJECT_WSL_ALLOCATION=PASS");
                 if (nativeSession is { } session) await VerifyNativeSessionAsync(project, nativeEndpoint, nativeWorkspace, session);
+
+                async Task ApproveEnvironmentAsync(string profile)
+                {
+                    var rejected = new { project_id = project, request_id = Guid.NewGuid(), profile };
+                    var rejectedRequest = await Manage("request_project_environment", rejected);
+                    var denial = await Invoke(peerConnection, "decide_project_environment_request", new { project_id = project,
+                        rejected.request_id, expected_revision = Revision(rejectedRequest, "environmentRequest"), decision = "denied",
+                        reason = "Use another approved workspace parent." });
+                    Check(Error(denial) is null && denial.GetProperty("environmentRequest").GetProperty("state").GetString() == "denied", denial.GetRawText());
+                    var request = new { project_id = project, request_id = Guid.NewGuid(), profile };
+                    var submitted = await Manage("request_project_environment", request);
+                    Check(Error(submitted) is null && submitted.GetProperty("environmentRequest").GetProperty("state").GetString() == "pending", submitted.GetRawText());
+                    Check(Error(await Manage("list_host_environment_requests", new { })) == "capability_denied", "Project owners cannot read the host review queue");
+                    var hostQueue = await Invoke(peerConnection, "list_host_environment_requests", new { });
+                    Check(hostQueue.GetProperty("environmentRequests").EnumerateArray().Any(item =>
+                        item.GetProperty("id").GetGuid() == request.request_id), "Host review authority receives newly created projects without a project-specific grant");
+                    var repeated = await Manage("request_project_environment", request);
+                    var revision = Revision(submitted, "environmentRequest");
+                    Check(Revision(repeated, "environmentRequest") == revision, "Duplicate environment request retains its revision");
+                    var decision = new { project_id = project, request_id = request.request_id, expected_revision = revision,
+                        decision = "approved", workspace_parent = nativeEnvironment.Root };
+                    Check(Error(await Manage("decide_project_environment_request", decision)) == "capability_denied", "Project manager cannot grant its own host request");
+                    var approved = await Invoke(peerConnection, "decide_project_environment_request", decision);
+                    Check(Error(approved) is null && approved.GetProperty("environmentRequest").GetProperty("state").GetString() == "approved", approved.GetRawText());
+                    Check(Revision(approved, "environmentRequest") == Revision(await Invoke(peerConnection, "decide_project_environment_request", decision), "environmentRequest"),
+                        "A repeated approval retains the same root and revision");
+                }
             }
             var change = await Manage("configure_project_github", new { project_id = project, repository = Remote.Repository,
                 inbox_issue = 7, base_branch = "results", author_ids = new[] { 42 }, publish_reply = true, publish_inbox = true, accept_operations = true,
@@ -167,10 +212,32 @@ internal static class McpProjectOnboardingScenarios
             Check(Error(await Manage("set_project_github_state", new { project_id = project, state = "enabled",
                 expected_revision = Revision(change, "gitHub") })) == "github_owner_approval_required", "approval before enabling");
             remote.Challenge = change.GetProperty("gitHub").GetProperty("approvalText").GetString()!;
-            var approval = new { project_id = project, comment_id = 12, expected_revision = Revision(change, "gitHub") };
+            Check(change.GetProperty("gitHub").GetProperty("credentialState").GetString() == "missing", "New projects do not inherit the host credential");
+            var credentialRequest = Guid.NewGuid();
+            var startCredential = new { project_id = project, request_id = credentialRequest, expected_revision = Revision(change, "gitHub") };
+            var offer = await Manage("begin_project_github_credential", startCredential);
+            Check(Error(offer) is null, offer.GetRawText());
+            Check(Error(await Invoke(peerConnection, "begin_project_github_credential", startCredential)) == "capability_denied", "Credential entry requires project management");
+            var publicKey = offer.GetProperty("gitHubCredentialOffer").GetProperty("publicKey").GetString()!;
+            Check(Error(await Manage("set_project_github_credential", new { project_id = project, request_id = credentialRequest,
+                sealed_credential = "invalid-envelope" })) == "github_credential_envelope_invalid", "Reject malformed ciphertext without consuming the request");
+            var sealedCredential = new { project_id = project, request_id = credentialRequest,
+                sealed_credential = ProjectGitHubCredential.Seal(publicKey, fixtureCredential) };
+            var supplied = await Manage("set_project_github_credential", sealedCredential);
+            Check(Error(supplied) is null && supplied.GetProperty("gitHub").GetProperty("credentialState").GetString() == "project" &&
+                !supplied.GetRawText().Contains(fixtureCredential), supplied.GetRawText());
+            Check(Revision(supplied, "gitHub") == Revision(await Manage("set_project_github_credential", sealedCredential), "gitHub"),
+                "A repeated credential submission retains its revision");
+            var ownerRequest = new { project_id = project, request_id = Guid.NewGuid(), expected_revision = Revision(supplied, "gitHub") };
+            var delivered = await Manage("request_project_github_owner_approval", ownerRequest);
+            Check(Error(delivered) is null && delivered.GetProperty("gitHub").GetProperty("ownerApprovalDelivery").GetProperty("state").GetString() == "delivered",
+                delivered.GetRawText());
+            Check(State(await Manage("request_project_github_owner_approval", ownerRequest)) == "awaiting_owner_approval" &&
+                remote.OwnerRequestWrites == 1, "The repository receives exactly one review request");
+            var approval = new { project_id = project, comment_id = 12, expected_revision = Revision(supplied, "gitHub") };
             Check(Error(await Manage("approve_project_github", approval)) == "github_owner_approval_invalid", "reject a collaborator");
             remote.AuthorIsOwner = true;
-            var approved = await Manage("approve_project_github", approval);
+            var approved = await Manage("refresh_project_github_approval", new { project_id = project, approval.expected_revision });
             Check(Error(approved) is null && State(approved) == "paused", approved.GetRawText());
             Check(State(await Manage("approve_project_github", approval)) == "paused", "idempotent owner approval");
             await EnableAsync();
@@ -179,7 +246,7 @@ internal static class McpProjectOnboardingScenarios
         // The MCP-created connector resumes after a host restart and uses the ordinary participant inbox.
         var mandate = Guid.NewGuid();
         remote.Comment = RelayJson.Serialize(new { version = 1, kind = "agent-relay.mission", id = mandate, recipient = peer, text = "Synthetic mandate" });
-        await using (var host = RelayRuntime.Start(data, errors.Enqueue, Client()))
+        await using (var host = RelayRuntime.Start(data, errors.Enqueue, Client(), ProjectClient))
         {
             var cutoff = DateTime.UtcNow.AddSeconds(12);
             Guid? message = null;
@@ -196,10 +263,27 @@ internal static class McpProjectOnboardingScenarios
             Check(Error(reply) is null, reply.GetRawText());
             cutoff = DateTime.UtcNow.AddSeconds(12);
             while (DateTime.UtcNow < cutoff && remote.Published == 0) await Task.Delay(150);
+            if (remote.Published == 0)
+            {
+                var status = (await Manage("get_project_github", new { project_id = project })).GetProperty("gitHub").GetProperty("connector");
+                if (status.GetProperty("retryAt").ValueKind == JsonValueKind.String &&
+                    status.GetProperty("retryAt").TryGetDateTimeOffset(out var retry) && retry <= DateTimeOffset.UtcNow.AddMinutes(1))
+                {
+                    Console.WriteLine("MCP_PROJECT_GITHUB_WAIT=shared traffic budget");
+                    cutoff = retry.UtcDateTime.AddSeconds(12);
+                    while (DateTime.UtcNow < cutoff && remote.Published == 0) await Task.Delay(400);
+                }
+            }
             Check(remote.Published == 1, "one private GitHub result");
             var current = await Manage("get_project_github", new { project_id = project });
             Check(State(await Manage("set_project_github_state", new { project_id = project, state = "paused",
                 expected_revision = Revision(current, "gitHub") })) == "paused", "pause via MCP");
+            current = await Manage("get_project_github", new { project_id = project });
+            var revoked = await Manage("revoke_project_github_credential", new { project_id = project,
+                expected_revision = Revision(current, "gitHub") });
+            Check(State(revoked) == "paused" && revoked.GetProperty("gitHub").GetProperty("credentialState").GetString() == "missing" &&
+                Error(await Manage("set_project_github_state", new { project_id = project, state = "enabled",
+                    expected_revision = Revision(revoked, "gitHub") })) == "github_credential_missing", "Revocation does not fall back to the legacy credential");
             Check(Error(await Manage("revoke_project_connection", new { project_id = project, connection_id = peerConnection })) is null, "project revocation");
             Check(Error(await Invoke(peerConnection, "read_participant_inbox", new { project_id = project })) == "capability_denied",
                 "revocation removes attached access");
@@ -292,7 +376,9 @@ internal static class McpProjectOnboardingScenarios
         internal const string Repository = "fixture/private-project";
         private readonly string root = "/repos/" + Repository;
         private int published;
+        private int ownerRequestWrites;
         internal int Published => Volatile.Read(ref published);
+        internal int OwnerRequestWrites => Volatile.Read(ref ownerRequestWrites);
         internal bool AuthorIsOwner { get; set; }
         internal string? Challenge { get; set; }
         internal string? Comment { get; set; }
@@ -314,9 +400,25 @@ internal static class McpProjectOnboardingScenarios
                         user = new { type = "User", id = AuthorIsOwner ? 42 : 99 } });
                 }
                 if (path == root + "/git/ref/heads/results") return Reply(new { @object = new { sha = "base" } });
-                if (path == root + "/issues/7/comments") return Comment is { } body
-                    ? Reply(new[] { new { id = 21, user = new { id = 42 }, created_at = issued.AddSeconds(30), updated_at = issued.AddSeconds(30), body } })
-                    : Reply(Array.Empty<object>());
+                if (path == root + "/issues/7/comments")
+                {
+                    var entries = new List<object>();
+                    if (AuthorIsOwner && Challenge is { } approval)
+                    {
+                        var observed = DateTimeOffset.UtcNow;
+                        entries.Add(new { id = 12, user = new { id = 42 }, created_at = observed, updated_at = observed, body = approval });
+                    }
+                    if (Comment is { } body)
+                        entries.Add(new { id = 21, user = new { id = 42 }, created_at = issued.AddSeconds(30), updated_at = issued.AddSeconds(30), body });
+                    return Reply(entries);
+                }
+            }
+            if (path == root + "/issues/7/comments" && request.Method == HttpMethod.Post)
+            {
+                var body = await request.Content!.ReadAsStringAsync(token);
+                Check(body.Contains("agent-relay:owner-approval-request:") && !body.Contains("github_pat_"), "Approval posting contains correlation and no credential");
+                Interlocked.Increment(ref ownerRequestWrites);
+                return Reply(new { id = 11 });
             }
             if (path == root + "/git/refs" && request.Method == HttpMethod.Post) return Reply(new { });
             if (path.StartsWith(root + "/contents/", StringComparison.Ordinal) && request.Method == HttpMethod.Put)

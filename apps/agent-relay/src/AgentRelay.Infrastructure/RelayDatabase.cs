@@ -37,6 +37,8 @@ public sealed class RelayDatabase
             CREATE TABLE IF NOT EXISTS project_creations(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS project_links(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS project_github(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS project_environment_requests(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS project_environment_requests_project ON project_environment_requests(json_extract(payload,'$.projectId'));
             CREATE INDEX IF NOT EXISTS project_links_connection ON project_links(json_extract(payload,'$.connectionId'));
             CREATE TABLE IF NOT EXISTS cursors(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS work_events(id TEXT PRIMARY KEY,payload TEXT NOT NULL);

@@ -23,7 +23,7 @@ public sealed partial class ProjectSettingsStore
         using var lease = WriteLease();
         var config = Load();
         DemandProjectManager(config, caller, project);
-        var requested = resources.Endpoint(project, id, name, change.Environment);
+        var requested = await resources.EndpointAsync(project, id, name, change.Environment, token);
         var previous = config.Endpoints.SingleOrDefault(item => item.Id == id);
         if (previous is not null && (previous.ManagedProjectId != project || previous.AdapterId != requested.AdapterId ||
             previous.BindingId != requested.BindingId))
