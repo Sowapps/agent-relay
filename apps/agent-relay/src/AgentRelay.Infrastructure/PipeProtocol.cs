@@ -7,7 +7,7 @@ namespace AgentRelay.Infrastructure;
 public sealed record PipeRequest(string Operation, RelayMessage? Message = null, Guid? RequestId = null, int Version = 1,
     WorkRequest? Work = null, RelaySettings? Configuration = null, string? ProfileId = null,
     Guid? SessionId = null, string? Name = null, JournalQuery? Query = null, ProjectAction? ProjectAction = null, string? AccessToken = null,
-    ProjectConfiguration? ProjectsConfiguration = null, ConnectionRequest? Connection = null);
+    ProjectConfiguration? ProjectsConfiguration = null, ConnectionRequest? Connection = null, Guid? RestrictedProjectId = null);
 public sealed record ConnectionRequest(Guid Id, Guid EndpointId, Guid[] ProjectIds, bool Revoke = false);
 public sealed record RelayFailure(string Code, string Message, bool? EffectsPossible = null, SessionBlocker[]? Blockers = null,
     AdmissionConflict? AdmissionConflict = null, Guid? IncidentId = null, bool? IncidentRecorded = null);

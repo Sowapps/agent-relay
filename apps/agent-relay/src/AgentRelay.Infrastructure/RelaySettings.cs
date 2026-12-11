@@ -5,7 +5,7 @@ namespace AgentRelay.Infrastructure;
 
 public sealed record CommandRule(string Id, string Name, string Program, string[] Arguments);
 public sealed record WslProfile(string Id, string Name, string Distribution, string User, string Root, string Client, CommandRule[] Commands,
-    bool AllowLocalWork = false, string? Workspace = null, string? NativeExecutable = null)
+    bool AllowLocalWork = false, string? Workspace = null, string? NativeExecutable = null, string? ProjectWorkspaceRoot = null)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     internal McpLaunch? ParticipantMcp { get; init; }
@@ -15,7 +15,7 @@ public sealed record WslProfile(string Id, string Name, string Distribution, str
 internal sealed record NativeWorkspaceRoot(string Path, string Identity);
 internal sealed record NativeWorkspaceLaunch(long Revision, NativeWorkspaceRoot[] Roots);
 public sealed record TransferLimits(long MaximumBytes = 256L * 1024 * 1024, int WaitSeconds = 180);
-public sealed record WindowsCommandProfile(string Id, CommandRule[] Commands);
+public sealed record WindowsCommandProfile(string Id, CommandRule[] Commands, bool AllowProjectBinding = false);
 public sealed record RelaySettings(int Version, WslProfile[] Profiles, int MaximumConcurrency = 4, TransferLimits? Transfers = null,
     WindowsCommandProfile[]? WindowsCommands = null);
 
@@ -46,6 +46,7 @@ public sealed class SettingsStore(string dataDirectory)
                 !Regex.IsMatch(profile.Distribution, "^[A-Za-z0-9_.-]+$") || !Regex.IsMatch(profile.User, "^[a-z_][a-z0-9_-]*$") ||
                 !RuntimePaths.IsNativeRoot(profile.Root) || profile.Client is not ("command" or "codex" or "claude") ||
                 profile.Commands is null || (profile.Client != "command" && profile.Commands.Length != 0) ||
+                (profile.ProjectWorkspaceRoot is { } workspaceRoot && !ProjectResources.ValidWslRoot(workspaceRoot)) ||
                 (profile.NativeExecutable is { } executable && (!executable.StartsWith('/') || executable.Length > 500 || executable.Any(char.IsControl))))
                 throw new RelayException("invalid_configuration", "Profiles require a dedicated host runtime root under /srv/agent-relay/var/apps/agent-relay (or an explicit legacy root), Linux user, distribution and supported client.");
             ValidateCommands(profile.Commands, program => program.StartsWith('/'));

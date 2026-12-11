@@ -15,7 +15,7 @@ public sealed class RelayRuntime : IAsyncDisposable
     private readonly ProjectCoordinator projects;
     public event Action? ShowWindowRequested;
 
-    private RelayRuntime(string dataDirectory, Action<Exception> reportError, bool onDemand)
+    private RelayRuntime(string dataDirectory, Action<Exception> reportError, bool onDemand, HttpClient? githubHttp)
     {
         RuntimePaths.DemandActive(dataDirectory);
         Directory.CreateDirectory(dataDirectory);
@@ -28,7 +28,7 @@ public sealed class RelayRuntime : IAsyncDisposable
             mvp = new(dataDirectory);
             var connections = new ConnectionStore(dataDirectory); connections.EnsureAdministrator();
             var promotion = new PromotionAdmission(dataDirectory);
-            projects = new(dataDirectory, reportError, promotion);
+            projects = new(dataDirectory, reportError, promotion, githubHttp ?? GitHubHttpClient.TakeHostCredential(dataDirectory, reportError));
             server = new(RelayLocation.PipeName(dataDirectory), service, reportError, mvp, connections, projects, dataDirectory, () =>
             { var handler = ShowWindowRequested; if (handler is null) return false; handler(); return true; }, promotion);
             listener = server.RunAsync(stop.Token);
@@ -46,7 +46,9 @@ public sealed class RelayRuntime : IAsyncDisposable
     }
 
     public static RelayRuntime Start(string dataDirectory, Action<Exception> reportError, bool onDemand = false) =>
-        new(RelayLocation.Normalize(dataDirectory), reportError, onDemand);
+        new(RelayLocation.Normalize(dataDirectory), reportError, onDemand, null);
+    internal static RelayRuntime Start(string dataDirectory, Action<Exception> reportError, HttpClient githubHttp) =>
+        new(RelayLocation.Normalize(dataDirectory), reportError, false, githubHttp);
     public Task Completion => listener;
 
     public async ValueTask DisposeAsync()

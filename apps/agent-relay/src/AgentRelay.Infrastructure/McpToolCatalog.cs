@@ -12,6 +12,7 @@ public static class McpToolCatalog
     private static object WorkspaceIds() => new { type = "array", items = Id() };
     private static object List(object items, int maximum = 100) => new { type = "array", items, maxItems = maximum };
     private static object Flag() => new { type = "boolean" };
+    private static object GitHubNumber() => new { type = "integer", minimum = 1 };
     private static object ReactionRules() => List(new
     {
         type = "object", properties = new { id = Id(), session_id = Id(), actor_id = Id(), endpoint_id = Id(), workspace_id = Id(),
@@ -61,6 +62,47 @@ public static class McpToolCatalog
         Status("get_connection_status", "Read this MCP connection's current host version, contract, build generation and client-refresh requirement. No model or privilege change.", new { }),
         Register("list_projects", "Discover only projects, participants, workspace contexts and explicit rights authorized for this bound connection.",
             new { }, [], Discover, allowStaleCatalog: true),
+        Tool("create_project", "Create a new isolated project, become its responsible participant, and attach this connection. Retry with the same request ID.",
+            a => new("create_project", RequestId: a.Id("request_id"), DisplayName: a.Text("name")),
+            new { name = Text(), request_id = Id() }, "name", "request_id"),
+        Tool("invite_project_connection", "Invite a known active connection to your project; grant operational rights independently.",
+            a => new("invite_project_connection", a.Id("project_id"), ConnectionId: a.Id("connection_id")),
+            new { project_id = Id(), connection_id = Id() }, "project_id", "connection_id"),
+        Tool("revoke_project_connection", "Revoke a project invitation or the access attached through it, preserving other projects.",
+            a => new("revoke_project_connection", a.Id("project_id"), ConnectionId: a.Id("connection_id")),
+            new { project_id = Id(), connection_id = Id() }, "project_id", "connection_id"),
+        Tool("attach_project", "Attach this connection to an existing project after its responsible participant has invited it.",
+            a => new("attach_project", a.Id("project_id")), new { project_id = Id() }, "project_id"),
+        Tool("get_project_environments", "List environments available for scoped participant and workspace allocation.",
+            a => new("get_project_environments", a.Id("project_id")), new { project_id = Id() }, "project_id"),
+        Tool("get_project_setup", "Read the participants, workspaces and configuration revisions of a project you manage.",
+            a => new("get_project_setup", a.Id("project_id")), new { project_id = Id() }, "project_id"),
+        Tool("put_project_participant", "Register or update a participant in an available environment. Use expected_revision=new for creation.",
+            a => new("put_project_participant", a.Id("project_id"), a.Id("endpoint_id"),
+                ParticipantChange: new(a.Text("name")!, a.Text("role")!, a.Text("environment")!, a.Text("expected_revision")!)),
+            new { project_id = Id(), endpoint_id = Id(), name = Text(), role = Text(20), environment = Text(), expected_revision = Text(64) },
+            "project_id", "endpoint_id", "name", "role", "environment", "expected_revision"),
+        Tool("put_project_workspace", "Allocate a managed workspace for a participant or rename it at the expected revision.",
+            a => new("put_project_workspace", a.Id("project_id"), a.Id("endpoint_id"), a.Id("workspace_id"),
+                WorkspaceDefinition: new(a.Text("name")!, a.Text("expected_revision")!)),
+            new { project_id = Id(), endpoint_id = Id(), workspace_id = Id(), name = Text(), expected_revision = Text(64) },
+            "project_id", "endpoint_id", "workspace_id", "name", "expected_revision"),
+        Tool("get_project_github", "Read the project GitHub connector settings, approval and runtime state. No secret is returned.",
+            a => new("get_project_github", a.Id("project_id")), new { project_id = Id() }, "project_id"),
+        Tool("configure_project_github", "Prepare the existing private GitHub connector for owner approval without starting intake.",
+            a => new("configure_project_github", a.Id("project_id"), GitHubChange: a.GitHub()),
+            new { project_id = Id(), repository = Text(140), inbox_issue = GitHubNumber(), base_branch = Text(96),
+                author_ids = List(GitHubNumber(), 100), supervisor_key = Text(40), publish_inbox = Flag(), publish_reply = Flag(),
+                accept_operations = Flag(), expected_revision = Text(64) },
+            "project_id", "repository", "inbox_issue", "base_branch", "author_ids", "publish_inbox", "publish_reply", "accept_operations", "expected_revision"),
+        Tool("approve_project_github", "Verify the repository owner's approval comment for the exact pending settings.",
+            a => new("approve_project_github", a.Id("project_id"), ExpectedState: a.Text("expected_revision"),
+                GitHubApprovalComment: a.Value.GetProperty("comment_id").GetInt64()),
+            new { project_id = Id(), comment_id = GitHubNumber(), expected_revision = Text(64) }, "project_id", "comment_id", "expected_revision"),
+        Tool("set_project_github_state", "Enable, pause, or resume the approved project connector without replaying uncertain operations.",
+            a => new("set_project_github_state", a.Id("project_id"), State: a.Text("state"), ExpectedState: a.Text("expected_revision")),
+            new { project_id = Id(), state = new { type = "string", @enum = new[] { "enabled", "paused", "resume" } }, expected_revision = Text(64) },
+            "project_id", "state", "expected_revision"),
         Tool("set_project_state", "Archive or reactivate an authorized project with explicit project.manage permission. Archival suspends new work, persists its request and waits for existing work before automatic finalization; no task/session is stopped automatically. Archived history stays readable.",
             a => new("set_project_state", a.Id("project_id"), State: a.Text("state"), ExpectedState: a.Text("expected_state")), new { project_id = Id(), state = Text(8), expected_state = Text(8) }, "project_id", "state", "expected_state"),
         Tool("get_project_access", "Read the operational grants and revision of an existing participant in a project you administer.",
@@ -230,6 +272,10 @@ public static class McpToolCatalog
         internal Guid? Id(string key) => Value.TryGetProperty(key, out var value) ? value.GetGuid() : null;
         internal Guid[]? Workspaces(string key) => Value.TryGetProperty(key, out var value)
             ? value.EnumerateArray().Select(item => item.GetGuid()).ToArray() : null;
+        internal ProjectGitHubChange GitHub() => new(Text("repository")!, Value.GetProperty("inbox_issue").GetInt64(),
+            Text("base_branch")!, Value.GetProperty("author_ids").EnumerateArray().Select(item => item.GetInt64()).ToArray(),
+            Text("supervisor_key"), Value.GetProperty("publish_inbox").GetBoolean(), Value.GetProperty("publish_reply").GetBoolean(),
+            Value.GetProperty("accept_operations").GetBoolean(), Text("expected_revision")!);
         internal ProjectAction Control(string action) => new("control_session", SessionId: Id("session_id"), Control: action);
         internal ReadQuery Query() => new(Id("project_id")!.Value, Id("endpoint_id"), Id("session_id"), Id("task_id"),
             Text("kind"), Text("state"), Text("search"), Text("since") is { } since ? DateTimeOffset.Parse(since) : null,

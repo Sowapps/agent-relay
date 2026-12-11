@@ -1,4 +1,3 @@
-using System.Net.Http.Headers;
 using AgentRelay.Core;
 using AgentRelay.Infrastructure;
 using AgentRelay.Protocol;
@@ -13,23 +12,12 @@ internal static class GitHubConnectorCommand
         var mode = options.Kind ?? "status";
         if (mode is not ("status" or "check" or "once" or "run" or "resume"))
             throw new RelayException("github_config_invalid", "Choose status, check, once, run or resume.", false);
-        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
-        using var http = new HttpClient(handler)
-        {
-            BaseAddress = new("https://api.github.com/"),
-            Timeout = TimeSpan.FromSeconds(20),
-            MaxResponseContentBufferSize = 8 * 1024 * 1024
-        };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("AgentRelay-GitHub/1");
-        http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-        http.DefaultRequestHeaders.Add("X-GitHub-Api-Version", "2022-11-28");
+        var credential = Environment.GetEnvironmentVariable(GitHubHttpClient.CredentialVariable);
+        if (mode != "status" && string.IsNullOrWhiteSpace(credential))
+            throw new RelayException("github_credential_missing", "Provide AGENT_RELAY_GITHUB_TOKEN in this process only.", false);
+        using var http = GitHubHttpClient.Create(credential ?? "");
         var connector = new GitHubProjectConnector(options.DataDirectory, settings, http);
         if (mode == "status") { Print(connector); return 0; }
-
-        var credential = Environment.GetEnvironmentVariable("AGENT_RELAY_GITHUB_TOKEN");
-        if (string.IsNullOrWhiteSpace(credential))
-            throw new RelayException("github_credential_missing", "Provide AGENT_RELAY_GITHUB_TOKEN in this process only.", false);
-        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", credential);
         using var stop = new CancellationTokenSource();
         ConsoleCancelEventHandler cancel = (_, args) => { args.Cancel = true; stop.Cancel(); };
         Console.CancelKeyPress += cancel;

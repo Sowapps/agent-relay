@@ -135,22 +135,7 @@ internal static class LocalAgentCommunicationScenarios
         }
         finally
         {
-            var cleanup = await Linux("""
-                import json,pathlib,shutil,subprocess,sys,uuid
-                c=json.load(sys.stdin); root=pathlib.Path(c['path'])
-                assert root.parent == pathlib.Path('/tmp') and root.name.startswith('agent-relay-local-')
-                assert (root/'fixture-owner').read_text() == str(root)
-                for value in c['roots']:
-                    p=pathlib.Path(value); identifier=uuid.UUID(p.name)
-                    assert p.parent == pathlib.Path('/srv/agent-relay/var/apps/agent-relay/sessions') and not p.is_symlink()
-                    if not p.exists(): continue
-                    assert json.loads((p/'provision-owner.json').read_text())['sessionId']==str(identifier)
-                    contexts=[json.loads(v.read_text()) for v in p.glob('*/context.json')]
-                    assert len(contexts)==1 and pathlib.Path(contexts[0]['workspace']).is_relative_to(root)
-                    subprocess.run(['tmux','-S',str(p/'tmux.sock'),'kill-server'],capture_output=True,check=False)
-                    shutil.rmtree(p)
-                shutil.rmtree(root)
-                """, new { Path = space, Roots = roots.Select(RuntimePaths.NativeSession) });
+            var cleanup = await CleanupFixtureAsync(Linux, space, roots);
             Check(cleanup.ExitCode == 0, cleanup.Error);
         }
 
@@ -189,6 +174,24 @@ internal static class LocalAgentCommunicationScenarios
             return id;
         }
     }
+
+    internal static Task<ProcessOutput> CleanupFixtureAsync(Func<string, object, Task<ProcessOutput>> linux, string space,
+        IEnumerable<Guid> roots) => linux("""
+                import json,pathlib,shutil,subprocess,sys,uuid
+                c=json.load(sys.stdin); root=pathlib.Path(c['path'])
+                assert root.parent == pathlib.Path('/tmp') and root.name.startswith(('agent-relay-local-', 'agent-relay-mcp-onboarding.'))
+                assert (root/'fixture-owner').read_text() == str(root)
+                for value in c['roots']:
+                    p=pathlib.Path(value); identifier=uuid.UUID(p.name)
+                    assert p.parent == pathlib.Path('/srv/agent-relay/var/apps/agent-relay/sessions') and not p.is_symlink()
+                    if not p.exists(): continue
+                    assert json.loads((p/'provision-owner.json').read_text())['sessionId']==str(identifier)
+                    contexts=[json.loads(v.read_text()) for v in p.glob('*/context.json')]
+                    assert len(contexts)==1 and pathlib.Path(contexts[0]['workspace']).is_relative_to(root)
+                    subprocess.run(['tmux','-S',str(p/'tmux.sock'),'kill-server'],capture_output=True,check=False)
+                    shutil.rmtree(p)
+                shutil.rmtree(root)
+                """, new { Path = space, Roots = roots.Select(RuntimePaths.NativeSession) });
 
     private static Guid Key(string input) => new(SHA256.HashData(Encoding.UTF8.GetBytes(input)).AsSpan(0, 16));
     private static string? Code(JsonElement result) => result.TryGetProperty("error", out var error) ? error.GetProperty("code").GetString() : null;
@@ -261,7 +264,7 @@ internal static class LocalAgentCommunicationScenarios
         }
     }
 
-    private const string FixtureAgent = """
+    internal const string FixtureAgent = """
         #!/usr/bin/python3
         import json,os,pathlib,re,select,subprocess,sys,time,tty,uuid
         from datetime import datetime,timezone

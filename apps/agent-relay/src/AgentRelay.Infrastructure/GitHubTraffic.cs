@@ -40,6 +40,7 @@ internal sealed class GitHubTraffic(string directory, int limit, TimeProvider cl
     private FileStream Lease()
     {
         RuntimePaths.DemandPrivatePath(PathName);
+        Directory.CreateDirectory(directory);
         try { return RelayLocation.OpenExclusive(directory, "traffic.lock"); }
         catch (IOException error) when (RelayLocation.IsSharingConflict(error))
         {

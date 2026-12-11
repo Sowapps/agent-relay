@@ -99,6 +99,8 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
         if (!configuration.Memberships.Any(member => member.ProjectId == projectId && member.EndpointId == endpointId))
             throw new RelayException("capability_denied", "This host endpoint does not belong to the authorized project.");
         var endpoint = configuration.Endpoints.Single(item => item.Id == endpointId);
+        if (configuration.Projects.Single(item => item.Id == projectId).SelfManaged && endpoint.ManagedProjectId != projectId)
+            throw new RelayException("capability_denied", "Host inspection requires an environment allocated to this project.", false);
         return await (hosts ?? throw new RelayException("adapter_unavailable", "No host-inspection adapter is installed.")).InspectAsync(endpoint, token);
     }
 

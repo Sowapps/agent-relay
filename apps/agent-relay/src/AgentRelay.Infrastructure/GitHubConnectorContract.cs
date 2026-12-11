@@ -9,7 +9,7 @@ namespace AgentRelay.Infrastructure;
 public sealed record GitHubConnectorSettings(Guid ProjectId, Guid SessionId, Guid ConnectionId,
     string Repository, long InboxIssue, string BaseBranch, long[] AuthorIds, DateTimeOffset AcceptAfter,
     int PollSeconds = 60, bool PublishReply = false, int MaximumCallsPerMinute = 20, string? SupervisorKey = null, bool PublishInbox = false,
-    DateTimeOffset? OperationsAcceptAfter = null)
+    DateTimeOffset? OperationsAcceptAfter = null, long? RepositoryId = null, long? RepositoryOwnerId = null)
 {
     internal void Validate()
     {
@@ -17,6 +17,7 @@ public sealed record GitHubConnectorSettings(Guid ProjectId, Guid SessionId, Gui
             AuthorIds is null || AuthorIds.Length == 0 || AuthorIds.Any(id => id <= 0) || AcceptAfter == default ||
             PollSeconds is < 30 or > 3600 || MaximumCallsPerMinute is < 5 or > 60 ||
             OperationsAcceptAfter is { } start && start < AcceptAfter ||
+            RepositoryId is <= 0 || RepositoryOwnerId is <= 0 ||
             !Regex.IsMatch(Repository ?? "", @"\A[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\z") ||
             !Regex.IsMatch(BaseBranch ?? "", @"\A[A-Za-z0-9][A-Za-z0-9_-]{0,95}\z") ||
             SupervisorKey is { } supervisor && !Regex.IsMatch(supervisor, @"\A[a-z0-9][a-z0-9-]{0,39}\z"))
@@ -72,9 +73,10 @@ internal sealed class GitHubProjectRelay(string data, GitHubConnectorSettings se
     public async Task CheckScopeAsync(CancellationToken token)
     {
         var credentials = new ConnectionStore(data);
-        var identity = await credentials.AuthenticateAsync(credentials.Secret(settings.ConnectionId), token);
-        if (identity.Administrator || identity.Caller.ProjectIds is not [var project] || project != settings.ProjectId)
+        var identity = await credentials.FindBindingAsync(settings.ConnectionId, token);
+        if (identity is not { Administrator: false, Revoked: false, ProjectIds: [var project] } || project != settings.ProjectId)
             throw new RelayException("github_scope_mismatch", "The connector needs a non-administrative connection scoped to this project only.", false);
+        await credentials.AuthenticateAsync(credentials.Secret(settings.ConnectionId), token);
         if (settings.SessionId == Guid.Empty) return;
         var session = (await CallAsync(new("get_session", SessionId: settings.SessionId), token)).Session;
         if (session?.Scope.ProjectId != settings.ProjectId)
@@ -132,6 +134,6 @@ internal sealed class GitHubProjectRelay(string data, GitHubConnectorSettings se
         new("github_missing_relay_receipt", "Inspect the retained request before retrying.", true);
 
     private async Task<ProjectReply> CallAsync(ProjectAction action, CancellationToken token) =>
-        (await client.RequestAsync(new("project", ProjectAction: action), token)).Project
+        (await client.RequestAsync(new("project", ProjectAction: action, RestrictedProjectId: settings.ProjectId), token)).Project
         ?? throw new RelayException("github_missing_relay_receipt", "Agent Relay did not return a project response.", true);
 }

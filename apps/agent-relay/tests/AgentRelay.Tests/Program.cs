@@ -2,6 +2,13 @@ using AgentRelay.Core;
 using AgentRelay.Infrastructure;
 using System.IO.Pipes;
 
+if (args.Length == 2 && args[0] == "mcp-project-onboarding") { await McpProjectOnboardingScenarios.RunAsync(Path.GetFullPath(args[1])); return; }
+if (args.Length is 5 or 7 && args[0] == "mcp-project-onboarding-wsl")
+{
+    var portable = args.Length == 7 ? (Path.GetFullPath(args[5]), Path.GetFullPath(args[6])) : ((string, string)?)null;
+    await McpProjectOnboardingScenarios.RunAsync(Path.GetFullPath(args[1]), (args[2], args[3], args[4]), portable);
+    return;
+}
 if (args.Length == 2 && args[0] == "participant-routing") { await ParticipantRoutingScenarios.RunAsync(Path.GetFullPath(args[1])); return; }
 if (args.Length == 2 && args[0] == "github-connector") { await GitHubConnectorScenarios.RunAsync(Path.GetFullPath(args[1])); return; }
 if (args.Length == 2 && args[0] == "ap-session-resilience") { await ApSessionResilienceScenarios.RunAsync(Path.GetFullPath(args[1])); return; }

@@ -49,11 +49,12 @@ internal sealed record ProjectOperationCall(ProjectAction Action, JsonElement Di
     }
 }
 
-internal sealed class PipeProjectOperationConnection(RelayPipeClient client, string? credential = null) : IProjectOperationConnection
+internal sealed class PipeProjectOperationConnection(RelayPipeClient client, string? credential = null, Guid? restrictedProjectId = null) : IProjectOperationConnection
 {
     public async Task<JsonElement> DispatchAsync(ProjectOperationCall call, CancellationToken token)
     {
-        var response = (await client.RequestRawAsync(new("project", ProjectAction: call.Action, AccessToken: credential), token))
+        var response = (await client.RequestRawAsync(new("project", ProjectAction: call.Action, AccessToken: credential,
+            RestrictedProjectId: restrictedProjectId), token))
             .GetProperty("project");
         return call.Discovery.ValueKind == JsonValueKind.Undefined ? response.Clone() :
             JsonSerializer.SerializeToElement(call.Discover(response), RelayJson.Options);

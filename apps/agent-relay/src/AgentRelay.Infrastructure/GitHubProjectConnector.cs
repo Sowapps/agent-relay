@@ -30,9 +30,9 @@ public sealed class GitHubProjectConnector
         RuntimePaths.DemandActive(data);
         this.settings = settings;
         this.relay = relay;
-        this.operations = operations ?? new PipeProjectOperationConnection(new(data, settings.ConnectionId));
+        this.operations = operations ?? new PipeProjectOperationConnection(new(data, settings.ConnectionId), restrictedProjectId: settings.ProjectId);
         this.clock = clock;
-        directory = Path.Combine(data, "github", settings.ProjectId.ToString("N"));
+        directory = ConnectorDirectory(data, settings);
         statePath = Path.Combine(directory, "state.json");
         traffic = new(Path.Combine(data, "github"), settings.MaximumCallsPerMinute, clock);
         github = new(http, settings, clock, Account);
@@ -63,12 +63,7 @@ public sealed class GitHubProjectConnector
         Directory.CreateDirectory(directory);
         await using var lifetime = RelayLocation.OpenExclusive(directory, "inbox.lock");
         state = Load();
-        if (resume)
-        {
-            Save(state with { Suspended = false, Failures = 0, Jobs = state.Work.Select(job => job.Stage == "needs_review"
-                ? job with { Stage = job.Pending is null ? "submitting" : "publishing", MissingProofChecks = 0, NextObservation = null }
-                : job).ToArray() });
-        }
+        if (resume) Rearm();
         if (state.ThrottledUntil > Now || state.Suspended && !checkOnly) return;
         var calls = state.Calls;
         try
@@ -88,6 +83,7 @@ public sealed class GitHubProjectConnector
             if ((state.NextFetch <= Now || state.NextFetch is null) && !QueueFull)
             {
                 await relay.CheckScopeAsync(token);
+                if (settings.RepositoryId is not null) await github.DemandPrivateRepositoryAsync(token);
                 await ReceiveAsync(token);
             }
             if (settings.PublishInbox && !QueueFull)
@@ -108,6 +104,35 @@ public sealed class GitHubProjectConnector
             Notice("github_response_invalid", suspend: true);
         }
     }
+
+    internal async Task RearmAsync(CancellationToken token)
+    {
+        RuntimePaths.DemandPrivatePath(statePath);
+        Directory.CreateDirectory(directory);
+        await using var lifetime = RelayLocation.OpenExclusive(directory, "inbox.lock");
+        token.ThrowIfCancellationRequested();
+        state = Load();
+        Rearm();
+    }
+
+    internal static bool HasRetainedWork(string data, GitHubConnectorSettings settings)
+    {
+        var path = Path.Combine(ConnectorDirectory(data, settings), "state.json");
+        RuntimePaths.DemandPrivatePath(path);
+        return File.Exists(path) && GitHubStateFile.Read<GitHubState>(path).Work.Any(job => job.Stage != "done");
+    }
+
+    private static string ConnectorDirectory(string data, GitHubConnectorSettings settings)
+    {
+        var root = Path.Combine(data, "github", settings.ProjectId.ToString("N"));
+        return settings.RepositoryId is not null && settings.RepositoryOwnerId is not null
+            ? Path.Combine(root, "managed", settings.Fingerprint) : root;
+    }
+
+    private void Rearm() =>
+        Save(state with { Suspended = false, Failures = 0, Jobs = state.Work.Select(job => job.Stage == "needs_review"
+            ? job with { Stage = job.Pending is null ? "submitting" : "publishing", MissingProofChecks = 0, NextObservation = null }
+            : job).ToArray() });
 
     private DateTimeOffset Now => clock.GetUtcNow();
     private int AvailableSlots => 250 - state.Work.Count(job => job.Stage is not ("done" or "needs_review"));
@@ -292,6 +317,9 @@ public sealed class GitHubProjectConnector
             await github.DemandPrivateRepositoryAsync(token);
             await relay.CheckScopeAsync(token);
             var call = ProjectOperationCall.Resolve(operation.Method, operation.Arguments, operation.Id);
+            if (call.Action.Name is "create_project" or "invite_project_connection" or "revoke_project_connection" or "attach_project" or
+                "configure_project_github" or "approve_project_github" or "set_project_github_state")
+                throw new RelayException("capability_denied", "Project creation and connection binding require the participant's direct MCP connection.", false);
             if ((call.Action.ProjectId ?? call.Action.Query?.ProjectId) is { } project && project != settings.ProjectId)
                 throw new RelayException("capability_denied", "This connector is scoped to a different project.", false);
             job = Keep(job with { Stage = "submitting" });
@@ -330,6 +358,7 @@ public sealed class GitHubProjectConnector
         {
             if (!settings.AuthorIds.Contains(job.AuthorId))
                 return Keep(Output(job, "refused", "github_author_revoked", null, false));
+            if (settings.RepositoryId is not null) await github.DemandPrivateRepositoryAsync(token);
             job = Keep(job with { Stage = "submitting" });
             work = await relay.SendAsync(job.RequestId, job.Text!, job.Recipient, job.InReplyTo, token);
         }
@@ -376,7 +405,8 @@ public sealed class GitHubProjectConnector
         var key = job.CommentId is { } comment ? comment.ToString(CultureInfo.InvariantCulture) + (job.Attention ? "-attention" : "") : $"message-{job.RequestId:N}";
         var sha = job.BaseSha ?? state.BaseSha!;
         // Detailed output needs a fresh privacy check before sending data outside the relay.
-        if (job.Operation is not null || job.CommentId is null || settings.PublishReply && job.Report!.Contains("Résultat (donnée de l’agent) :", StringComparison.Ordinal))
+        if (settings.RepositoryId is not null || job.Operation is not null || job.CommentId is null ||
+            settings.PublishReply && job.Report!.Contains("Résultat (donnée de l’agent) :", StringComparison.Ordinal))
             await github.DemandPrivateRepositoryAsync(token);
         if (!job.BranchReady)
         {

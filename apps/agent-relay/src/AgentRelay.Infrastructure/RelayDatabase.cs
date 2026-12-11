@@ -34,6 +34,10 @@ public sealed class RelayDatabase
             CREATE TABLE IF NOT EXISTS workspace_identities(workspace_id TEXT PRIMARY KEY,resource TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS project_creations(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS project_links(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS project_github(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS project_links_connection ON project_links(json_extract(payload,'$.connectionId'));
             CREATE TABLE IF NOT EXISTS cursors(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS work_events(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS dispatches(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
@@ -73,10 +77,8 @@ public sealed class RelayDatabase
 
     internal static string DatabasePath(string dataDirectory)
     {
-        var path = Path.GetFullPath(Path.Combine(dataDirectory, "relay.sqlite"));
-        // Native SQLite also opens journal/WAL siblings. Explicit Windows paths avoid MAX_PATH at that boundary.
-        if (!OperatingSystem.IsWindows() || path.StartsWith(@"\\?\", StringComparison.Ordinal)) return path;
-        return path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
+        // Native SQLite also opens journal/WAL siblings.
+        return RuntimePaths.WindowsExtendedPath(Path.Combine(dataDirectory, "relay.sqlite"));
     }
 
     public SqliteConnection Open()

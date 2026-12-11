@@ -2,17 +2,44 @@ using AgentRelay.Core;
 
 namespace AgentRelay.Infrastructure;
 
-public sealed class ProjectSettingsStore(string dataDirectory) : IProjectStateStore, IProjectAccessStore
+public sealed partial class ProjectSettingsStore(string dataDirectory) : IProjectStateStore, IProjectAccessStore
 {
     private readonly string path = Path.Combine(dataDirectory, "relay-projects.json");
     public ProjectConfiguration Load() => File.Exists(path) ? RelayJson.Deserialize<ProjectConfiguration>(File.ReadAllText(path)) : new(1, [], [], [], []);
+
+    // Called with the configuration write lease held by the onboarding transaction.
+    internal RelayProject EnsureCreatedProject(ProjectCreation creation)
+    {
+        var current = Load();
+        if (current.Projects.SingleOrDefault(item => item.Id == creation.ProjectId) is { } existing)
+        {
+            if (!current.Memberships.Any(item => item.ProjectId == existing.Id && item.EndpointId == creation.EndpointId))
+                throw new RelayException("project_creation_conflict", "The retained project needs its original responsible participant.", false);
+            return existing;
+        }
+        var project = new RelayProject(creation.ProjectId, creation.Name, SelfManaged: true);
+        var owner = new ProjectMembership(project.Id, creation.EndpointId, "main", RelayCapabilities.All.Order().ToArray(), []);
+        var updated = current with { Projects = [..current.Projects, project], Memberships = [..current.Memberships, owner] };
+        ProjectPolicy.Validate(updated);
+        SaveCore(updated);
+        return project;
+    }
+
+    internal void DemandProjectManager(ProjectConfiguration configuration, CallerIdentity caller, Guid projectId) =>
+        new ProjectPolicy(new ConfigurationSnapshot(configuration)).Demand(caller, projectId, RelayCapabilities.ManageProject);
     public void Save(ProjectConfiguration configuration)
     {
         ProjectPolicy.Validate(configuration);
         using var ownership = WriteLease();
         var previous = Load();
-        if (previous.Projects.Any(project => !configuration.Projects.Any(item => item.Id == project.Id && item.Enabled == project.Enabled && item.ArchiveRequested == project.ArchiveRequested && item.ArchiveDiagnostic == project.ArchiveDiagnostic)))
+        if (previous.Projects.Any(project => !configuration.Projects.Any(item => item.Id == project.Id && item.Enabled == project.Enabled &&
+            item.ArchiveRequested == project.ArchiveRequested && item.ArchiveDiagnostic == project.ArchiveDiagnostic && item.SelfManaged == project.SelfManaged)))
             throw new RelayException("project_lifecycle_required", "Preserve existing projects and use the guarded lifecycle action to archive/reactivate them.");
+        if (previous.Endpoints.Any(endpoint => endpoint.ManagedProjectId is not null &&
+                configuration.Endpoints.Any(item => item.Id == endpoint.Id && item.ManagedProjectId != endpoint.ManagedProjectId)) ||
+            previous.Workspaces.Any(workspace => workspace.ManagedProjectId is not null &&
+                configuration.Workspaces.Any(item => item.Id == workspace.Id && item.ManagedProjectId != workspace.ManagedProjectId)))
+            throw new RelayException("project_resource_scope_conflict", "Preserve the project scope of managed resources.", false);
         SaveCore(configuration);
     }
     public RelayProject SetEnabled(Guid projectId, bool enabled, bool expectedEnabled)
@@ -55,8 +82,13 @@ public sealed class ProjectSettingsStore(string dataDirectory) : IProjectStateSt
         var administrative = previous.Capabilities.Where(IsAdministrative);
         if (change.Capabilities.Any(IsAdministrative))
             throw new RelayException("capability_denied", "Administrative grants require the relay administrator.", false);
-        var projectEndpoints = configuration.Memberships.Where(item => item.ProjectId == projectId).Select(item => item.EndpointId).ToHashSet();
-        if (change.Workspaces.Any(access => !configuration.Workspaces.Any(workspace => workspace.Id == access.WorkspaceId && projectEndpoints.Contains(workspace.EndpointId))))
+        var projectMembers = configuration.Memberships.Where(item => item.ProjectId == projectId).ToArray();
+        var projectEndpoints = projectMembers.Select(item => item.EndpointId).ToHashSet();
+        var managed = configuration.Projects.Single(item => item.Id == projectId).SelfManaged;
+        var registered = projectMembers.SelectMany(item => item.Workspaces).Select(item => item.WorkspaceId).ToHashSet();
+        if (change.Workspaces.Any(access => !configuration.Workspaces.Any(workspace => workspace.Id == access.WorkspaceId &&
+                (workspace.ManagedProjectId == projectId || workspace.ManagedProjectId is null && (!managed || registered.Contains(workspace.Id))) &&
+                projectEndpoints.Contains(workspace.EndpointId))))
             throw new RelayException("capability_denied", "Every workspace must belong to a participant in this project.", false);
         var records = new SqliteDocuments<RelaySession>(new RelayDatabase(dataDirectory), "sessions");
         foreach (var mandate in change.SessionMandates)
@@ -95,11 +127,12 @@ public sealed class ProjectSettingsStore(string dataDirectory) : IProjectStateSt
     {
         public ProjectConfiguration Load() => Configuration;
     }
-    private FileStream WriteLease()
+    internal FileStream WriteLease()
     {
         Directory.CreateDirectory(dataDirectory);
         try { return new FileStream(Path.Combine(dataDirectory, "projects-write.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-        catch (IOException error) { throw new RelayException("busy", "Another project configuration write is in progress: " + error.Message); }
+        catch (IOException error) when (RelayLocation.IsSharingConflict(error))
+        { throw new RelayException("busy", "Another project configuration write is in progress.", false); }
     }
     private void SaveCore(ProjectConfiguration configuration)
     {

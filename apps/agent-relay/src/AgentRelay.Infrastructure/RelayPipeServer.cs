@@ -115,7 +115,15 @@ public sealed class RelayPipeServer : IDisposable
                         response = await ProjectMaintenance.ApplyAsync(dataDirectory, request, deadline.Token);
                     }
                     else if (request.Operation == "project" && request.ProjectAction is not null && projects is not null && authenticated is not null)
+                    {
+                        if (request.RestrictedProjectId is { } scoped)
+                        {
+                            if (authenticated.Administrator || !authenticated.Caller.ProjectIds.Contains(scoped))
+                                throw new RelayException("capability_denied", "The requested connection restriction is outside the participant's scope.", false);
+                            authenticated = authenticated with { Caller = authenticated.Caller with { ProjectIds = [scoped] } };
+                        }
                         response = new(Project: await projects.DispatchAsync(authenticated, request.ProjectAction, deadline.Token));
+                    }
                     else if (authenticated is { Administrator: false }) throw new RelayException("legacy_unassigned", "This connection must use project-scoped operations; legacy records are not implicitly assigned.");
                     else if (authenticated is not null && request.Operation is "submit" or "start_profile" or "open_session" or "session_send" or "session_transfer" or "session_start" or "session_reopen")
                         throw new RelayException("legacy_unassigned", "Select an authorized project and use its scoped operation; legacy profile actions cannot infer project rights.");

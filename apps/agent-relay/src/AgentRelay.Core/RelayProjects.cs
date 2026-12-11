@@ -10,10 +10,11 @@ public static class RelayCapabilities
     { SendMessage, ReceiveMessage, ReadHistory, ManageSession, DecideApproval, RunCommand, InspectHost, ReadFile, WriteFile, ReplaceFile, LocalWork, ManageProject, ManageProjectAccess, ManageProjectReactions, ManageProjectRequests };
 }
 
-public sealed record RelayProject(Guid Id, string Name, bool Enabled = true, bool ArchiveRequested = false, string? ArchiveDiagnostic = null)
+public sealed record RelayProject(Guid Id, string Name, bool Enabled = true, bool ArchiveRequested = false, string? ArchiveDiagnostic = null,
+    bool SelfManaged = false)
 { public string State => Enabled ? "active" : "archived"; }
-public sealed record RelayEndpoint(Guid Id, string Name, string AdapterId, string BindingId);
-public sealed record RelayWorkspace(Guid Id, Guid EndpointId, string Name, string Location, bool ConcurrentWrites = false);
+public sealed record RelayEndpoint(Guid Id, string Name, string AdapterId, string BindingId, Guid? ManagedProjectId = null);
+public sealed record RelayWorkspace(Guid Id, Guid EndpointId, string Name, string Location, bool ConcurrentWrites = false, Guid? ManagedProjectId = null);
 public sealed record WorkspaceAccess(Guid WorkspaceId, bool Read, bool Write = false, bool Replace = false);
 public sealed record SessionMandate(Guid SessionId, Guid OwnerId, string[] Capabilities);
 public sealed record ProjectMembership(Guid ProjectId, Guid EndpointId, string Role, string[] Capabilities,
@@ -60,7 +61,9 @@ public sealed class ProjectPolicy(IProjectConfigurationStore configuration)
         static bool Name(string? text) => !string.IsNullOrWhiteSpace(text) && text.Length <= 200 && !text.Any(char.IsControl);
         Ids(value.Projects.Select(item => item.Id)); Ids(value.Endpoints.Select(item => item.Id)); Ids(value.Workspaces.Select(item => item.Id));
         if (value.Projects.Any(item => !Name(item.Name) || (!item.Enabled && item.ArchiveRequested) || item.ArchiveDiagnostic?.Length > 800) || value.Endpoints.Any(item => !Name(item.Name) || !Name(item.AdapterId) || !Name(item.BindingId)) ||
-            value.Workspaces.Any(item => !Name(item.Name) || string.IsNullOrWhiteSpace(item.Location) || !value.Endpoints.Any(endpoint => endpoint.Id == item.EndpointId)) ||
+            value.Endpoints.Any(item => item.ManagedProjectId is { } scope && !value.Projects.Any(project => project.Id == scope)) ||
+            value.Workspaces.Any(item => !Name(item.Name) || string.IsNullOrWhiteSpace(item.Location) || !value.Endpoints.Any(endpoint =>
+                endpoint.Id == item.EndpointId && (item.ManagedProjectId is null || item.ManagedProjectId == endpoint.ManagedProjectId))) ||
             value.Memberships.Select(item => (item.ProjectId, item.EndpointId)).Distinct().Count() != value.Memberships.Length)
             throw new RelayException("invalid_configuration", "Project, endpoint, workspace or membership definition is invalid.");
         foreach (var member in value.Memberships)
@@ -69,7 +72,8 @@ public sealed class ProjectPolicy(IProjectConfigurationStore configuration)
                 member.Role is not ("main" or "secondary" or "reviewer" or "observer") || member.Capabilities is null || member.Workspaces is null ||
                 member.Capabilities.Any(capability => !RelayCapabilities.All.Contains(capability)) ||
                 member.Capabilities.Distinct().Count() != member.Capabilities.Length || member.Workspaces.Select(item => item.WorkspaceId).Distinct().Count() != member.Workspaces.Length ||
-                member.Workspaces.Any(access => !value.Workspaces.Any(workspace => workspace.Id == access.WorkspaceId) || (access.Replace && !access.Write)))
+                member.Workspaces.Any(access => !value.Workspaces.Any(workspace => workspace.Id == access.WorkspaceId &&
+                    (workspace.ManagedProjectId is null || workspace.ManagedProjectId == member.ProjectId)) || (access.Replace && !access.Write)))
                 throw new RelayException("invalid_configuration", "Membership references, role or explicit capabilities are invalid.");
             var peers = value.Memberships.Where(item => item.ProjectId == member.ProjectId).Select(item => item.EndpointId).ToHashSet();
             if (member.NativeConnectionId == Guid.Empty ||

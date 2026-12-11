@@ -11,7 +11,7 @@ Read root AGENTS.md and the application README. Identify the checkout/installati
 
 | Available access | What this agent can do |
 | --- | --- |
-| Only a scoped Agent Relay MCP connection | Read packaged guides and discovered contexts; use only granted tools. It cannot create a project, grant rights or deploy the relay through that connection. |
+| Only a scoped Agent Relay MCP connection | [Create and manage an isolated project](mcp-tools.md#self-service-project-setup), or accept a project invitation. Host deployment and host environment registration remain administrative actions. |
 | Authorized local filesystem/shell administration | Prepare/build/deploy in the selected local data scope and apply the existing admin CLI contracts below. This authority is separate from MCP participant rights. |
 | Authorized control of this application’s UI | Use its project/profile/connection dialogs. If the agent has no UI automation tool or permission, guide the human using the exact steps below instead of claiming it clicked. |
 | No checkout and no connected MCP | First obtain the approved source/application location. MCP-hosted documentation cannot bootstrap a connection that does not exist; README and this guide are the offline entry points. |

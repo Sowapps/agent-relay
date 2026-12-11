@@ -12,7 +12,8 @@ public sealed record AuthenticatedConnection(CallerIdentity Caller, bool Adminis
 public sealed class ConnectionStore(string dataDirectory)
 {
     private readonly string directory = Path.Combine(dataDirectory, "connections");
-    private readonly SqliteDocuments<ConnectionBinding> bindings = new(new RelayDatabase(dataDirectory), "connections");
+    private readonly RelayDatabase database = new(dataDirectory);
+    private SqliteDocuments<ConnectionBinding> Bindings => new(database, "connections");
     private static readonly Guid AdministratorId = Guid.Parse("28c10e25-b802-42da-92f5-98723e6b54ae");
 
     public void EnsureAdministrator()
@@ -24,21 +25,21 @@ public sealed class ConnectionStore(string dataDirectory)
     public async Task<ConnectionBinding> CreateAsync(Guid id, Guid endpointId, Guid[] projects, bool administrator, CancellationToken token)
     {
         if (id == Guid.Empty || (!administrator && (endpointId == Guid.Empty || projects.Length == 0))) throw new RelayException("invalid_configuration", "A scoped connection needs a participant and projects.");
-        if (await bindings.FindAsync(id, token) is not null) throw new RelayException("id_conflict", "Connection already exists; use explicit rotation/revocation.");
+        if (await Bindings.FindAsync(id, token) is not null) throw new RelayException("id_conflict", "Connection already exists; use explicit rotation/revocation.");
         Directory.CreateDirectory(directory);
         var secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         var binding = new ConnectionBinding(id, endpointId, projects.Distinct().ToArray(), Hash(secret), administrator);
         var file = Path.Combine(directory, id.ToString("N") + ".bin");
         // A crash may leave an unbound protected file; it never grants access on its own.
         await File.WriteAllBytesAsync(file, ProtectedSecret.Protect(Encoding.UTF8.GetBytes(secret)), token);
-        await bindings.SaveAsync(id, binding, token); return binding;
+        await Bindings.SaveAsync(id, binding, token); return binding;
     }
 
     public string Secret(Guid? connectionId) => ReadSecret(dataDirectory, connectionId);
 
     internal async Task DemandParticipantBindingAsync(Guid id, Guid endpointId, Guid projectId, CancellationToken token)
     {
-        var binding = await bindings.FindAsync(id, token);
+        var binding = await Bindings.FindAsync(id, token);
         if (binding is not { Administrator: false, Revoked: false } || binding.EndpointId != endpointId ||
             binding.ProjectIds.Length != 1 || binding.ProjectIds[0] != projectId)
             throw new RelayException("authentication_required", "Native participant MCP requires an active connection for this exact participant and project.", false);
@@ -57,11 +58,16 @@ public sealed class ConnectionStore(string dataDirectory)
     {
         if (string.IsNullOrEmpty(secret) || secret.Length != 64) throw new RelayException("authentication_required", "A scoped connection credential is required.");
         var digest = Encoding.ASCII.GetBytes(Hash(secret));
-        foreach (var binding in await bindings.ListAsync(token))
+        foreach (var binding in await Bindings.ListAsync(token))
             if (Matches(binding, digest))
-                return new(new(binding.EndpointId, binding.ProjectIds), binding.Administrator, binding.Id);
+            {
+                var projects = binding.Administrator ? binding.ProjectIds : await ProjectOnboarding.ProjectsAsync(database, binding, token);
+                return new(new(binding.EndpointId, projects), binding.Administrator, binding.Id);
+            }
         throw new RelayException("authentication_required", "The connection credential is invalid or revoked.");
     }
+
+    internal Task<ConnectionBinding?> FindBindingAsync(Guid id, CancellationToken token) => Bindings.FindAsync(id, token);
 
     internal static async Task DemandStartupAsync(string data, Guid id, string secret, CancellationToken token)
     {
@@ -76,9 +82,9 @@ public sealed class ConnectionStore(string dataDirectory)
 
     public async Task RevokeAsync(Guid id, CancellationToken token)
     {
-        var binding = await bindings.FindAsync(id, token) ?? throw new RelayException("not_found", "Unknown connection.");
+        var binding = await Bindings.FindAsync(id, token) ?? throw new RelayException("not_found", "Unknown connection.");
         if (binding.Administrator) throw new RelayException("capability_denied", "Administrative connection requires a separate maintenance rotation.");
-        await bindings.SaveAsync(id, binding with { Revoked = true }, token);
+        await Bindings.SaveAsync(id, binding with { Revoked = true }, token);
     }
     private static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 }

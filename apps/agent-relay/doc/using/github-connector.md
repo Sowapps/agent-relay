@@ -2,7 +2,18 @@
 
 The optional C# connector reads a dedicated GitHub issue and opens draft result pull requests. It supports durable participant messages and explicit project operations. Agent Relay owns authorization, effects, sessions and work history.
 
-## Set up a development pilot
+## Configure a project connector via MCP
+
+The responsible participant can configure and run the connector through Agent Relay's MCP. The relay host uses its existing GitHub service credential, limited to metadata and issue reads and contents and pull-request writes on the designated private repository. The host can load `AGENT_RELAY_GITHUB_TOKEN` once during authorized setup and retain it in its protected credential store. Replacing the credential is a host operation. The project's MCP client receives status and approval instructions without exposing the credential. GitHub access in a ChatGPT conversation is separate from the relay host's credential.
+
+1. Call `get_project_github` for the project. Then call `configure_project_github` with the returned revision (initially `new`), private repository, inbox issue, base branch, numeric author IDs and the desired inbox, reply and operation switches. This prepares a request without starting intake.
+2. If the record is awaiting approval, share the exact returned approval text with a repository owner. They post it once in the specified issue. Call `approve_project_github` with the project ID, returned revision and numerical comment ID. The relay checks the owner, issue, unedited text and expiration. Ordinary operation, pause and restart reuse the approval. A changed configuration gets a new approval.
+3. Call `set_project_github_state` with `enabled` and the approved revision. The relay uses the existing connector on its managed host and resumes it after a host restart. The binding is restricted to that project and the approved GitHub repository and owner.
+4. Read `get_project_github` to see approval, current state, recent results, and errors or cooldowns. Use `paused` to stop new connector cycles, or `resume` to recheck retained operations. If a standalone connector already owns the project's journal, reconcile it before enabling managed intake.
+
+A GitHub event-triggered chat task remains separate. Connector results are available on GitHub after publication.
+
+## Set up a standalone development pilot
 
 1. Select an existing private repository, an open inbox issue, and an append-only base branch under the pilot's control. A dedicated base branch separates result pull requests from code review.
 2. Select a non-administrative Agent Relay connection scoped to exactly one project and identify the allowed recipient participants. An existing legacy pilot may keep its configured session. Set the required project grants through the normal administration procedure.

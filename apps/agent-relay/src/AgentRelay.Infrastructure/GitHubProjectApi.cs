@@ -41,8 +41,31 @@ internal sealed class GitHubProjectApi(HttpClient http, GitHubConnectorSettings 
     {
         var repo = (await ReadAsync("", token)).Body;
         if (!repo.GetProperty("full_name").GetString()!.Equals(settings.Repository, StringComparison.OrdinalIgnoreCase) ||
+            repo.GetProperty("visibility").GetString() != "private" ||
+            settings.RepositoryId is { } id && repo.GetProperty("id").GetInt64() != id ||
+            settings.RepositoryOwnerId is { } owner && repo.GetProperty("owner").GetProperty("id").GetInt64() != owner)
+            throw new GitHubApiException("github_private_repository_required");
+    }
+
+    internal async Task<(long Repository, long Owner)> VerifyOwnerApprovalAsync(long commentId, string approval, DateTimeOffset issued,
+        CancellationToken token)
+    {
+        var repo = (await ReadAsync("", token)).Body;
+        if (!repo.GetProperty("full_name").GetString()!.Equals(settings.Repository, StringComparison.OrdinalIgnoreCase) ||
             repo.GetProperty("visibility").GetString() != "private")
             throw new GitHubApiException("github_private_repository_required");
+        var owner = repo.GetProperty("owner").GetProperty("id").GetInt64();
+        var comment = (await ReadAsync($"/issues/comments/{commentId}", token)).Body;
+        var user = comment.GetProperty("user");
+        if (!string.Equals(comment.GetProperty("issue_url").GetString(),
+                $"https://api.github.com/{root}/issues/{settings.InboxIssue}", StringComparison.OrdinalIgnoreCase) ||
+            comment.GetProperty("body").GetString()?.Trim() != approval ||
+            comment.GetProperty("created_at").GetDateTimeOffset() < issued.AddSeconds(-1) ||
+            comment.GetProperty("created_at").GetDateTimeOffset() != comment.GetProperty("updated_at").GetDateTimeOffset() ||
+            user.GetProperty("type").GetString() != "User" ||
+            user.GetProperty("id").GetInt64() != owner && comment.GetProperty("author_association").GetString() != "OWNER")
+            throw new GitHubApiException("github_owner_approval_invalid");
+        return (repo.GetProperty("id").GetInt64(), owner);
     }
 
     public async Task<(GitHubComment[] Comments, string? ETag, bool More)> CommentsAsync(DateTimeOffset since, string? etag, int page, CancellationToken token)

@@ -24,7 +24,21 @@ Replace the revision placeholder with a JSON integer. All rows below are **opera
 
 ## Operation arguments
 
-Parameters ending in `_id` are UUIDs, except `command_id` which is a configured command name. Generate request/session IDs locally; obtain resource IDs and rights from discovery. No tool creates administrative project definitions or grants itself rights.
+Parameters ending in `_id` are UUIDs except a declared `command_id` and GitHub's numerical IDs. Generate request/session IDs locally and obtain existing resource IDs from discovery.
+
+## Self-service project setup
+
+An authenticated participant can create an isolated project and become its responsible participant using the same MCP connection. Existing project grants remain in place. The relay binds creation to the authenticated connection and the business request ID. Keep that ID until the outcome is confirmed. Project names are labels and can repeat.
+
+1. Invoke `create_project` with `name` and `request_id`. If a response was lost, repeat both original values. The response includes the project ID and its link. Call `list_projects` or `discover_operations` with that ID to confirm visibility.
+2. Read `get_project_setup` and `get_project_environments` for the new `project_id`. Use `put_project_participant` with a new `endpoint_id`, a name, role and an available environment. Use `put_project_workspace` with that endpoint and a new `workspace_id`. Allocation uses a relay-managed directory. Pass `expected_revision: "new"` on creation and preserve the returned revision for edits. Existing settings keep their current workspace grants.
+3. Use `get_project_access` and `set_project_access` to grant the participant the required operational capabilities. Role labels do not imply capabilities. Existing policy checks prevent self-assignment of additional rights and keep imported workspaces within the authorized project.
+4. To invite an existing MCP agent, obtain its connection ID from its own connection status. Call `invite_project_connection` with the project and that ID. The recipient calls `attach_project` with the project ID. The initial membership carries no operational rights. The responsible participant can revoke this added link with `revoke_project_connection`. Other project links remain in place.
+5. To connect a private GitHub inbox, follow the [project connector setup](github-connector.md#configure-a-project-connector-via-mcp). Use direct MCP for creation, connection linking and connector setup.
+
+Local file allocation is available by default. WSL allocation uses a host-registered profile with `projectWorkspaceRoot`. That directory must already exist and be canonical; Agent Relay creates a private, scoped subdirectory inside it. Windows command profiles appear only when their existing host configuration explicitly allows project binding. For a legacy workspace outside those managed directories, use an existing host-approved mapping. Registration through MCP does not grant filesystem access outside the selected environment.
+
+## Project work operations
 
 | Operation | Required arguments | Optional arguments / effect |
 | --- | --- | --- |

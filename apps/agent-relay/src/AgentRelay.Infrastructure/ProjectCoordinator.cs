@@ -8,13 +8,17 @@ public sealed record ProjectAction(string Name, Guid? ProjectId = null, Guid? En
     string? State = null, string? ExpectedState = null, string? ApprovalRevision = null, ProjectAccessChange? Access = null,
     ProjectReactions? Reactions = null, Guid? AfterRequestId = null, RequestChange? RequestChange = null,
     Guid[]? AdditionalWorkspaces = null, SessionWorkspaceChange? WorkspaceChange = null, int? DeliveryWaitSeconds = null,
-    TerminalInput? TerminalInput = null, Guid? CorrelationId = null, Guid? InReplyTo = null);
+    TerminalInput? TerminalInput = null, Guid? CorrelationId = null, Guid? InReplyTo = null, Guid? ConnectionId = null,
+    ProjectParticipantChange? ParticipantChange = null, ProjectWorkspaceChange? WorkspaceDefinition = null,
+    ProjectGitHubChange? GitHubChange = null, long? GitHubApprovalComment = null);
 public sealed record ProjectReply(ProjectConfiguration? Configuration = null, SessionSnapshot? Session = null, WorkRecord? Operation = null,
     ReadPage<SessionSnapshot>? Sessions = null, ReadPage<WorkRecord>? Operations = null, ReadPage<InboxMessage>? Messages = null, HostReport? Host = null, ReadPage<WorkEvent>? Events = null, TransferPartial? Partial = null, RelayProject? Project = null,
     CancellationProgress? Cancellation = null, SessionTerminal? Terminal = null, TerminalSignalReceipt? TerminalSignal = null,
     ProjectAccessEntry? ProjectAccess = null, ApprovalProgress? Approval = null, ProjectReactions? Reactions = null,
     ReactionTarget[]? ReactionTargets = null, ReactionRun[]? ReactionRuns = null, SessionActivityObservation? SessionActivity = null,
-    DeliveryProgress? Delivery = null, InboxMessage? Message = null, ParticipantMessageStatus? ParticipantMessage = null)
+    DeliveryProgress? Delivery = null, InboxMessage? Message = null, ParticipantMessageStatus? ParticipantMessage = null,
+    ProjectLinkView? ProjectLink = null, ProjectSetupView? ProjectSetup = null, ProjectEnvironmentView[]? ProjectEnvironments = null,
+    ProjectParticipantView? Participant = null, ProjectWorkspaceView? Workspace = null, ProjectGitHubView? GitHub = null)
 {
     internal static ProjectReply WithCancellation(WorkRecord operation) => new(Operation: operation,
         Cancellation: CancellationProgress.From(operation), Approval: ApprovalProgress.From(operation), Delivery: DeliveryProgress.From(operation));
@@ -96,15 +100,26 @@ public sealed class ProjectCoordinator : IAsyncDisposable
     private readonly Task workspaceLoop;
     private readonly ProjectReactionService reactions;
     private readonly SettingsStore technical;
+    private readonly ProjectOnboarding onboarding;
+    private readonly ProjectResources resources;
+    private readonly Task githubLoop;
+    private readonly HttpClient? githubHttp;
+    private readonly ProjectGitHubIntegration github;
 
     public ProjectCoordinator(string dataDirectory, Action<Exception>? reportError = null)
         : this(dataDirectory, reportError, new PromotionAdmission(dataDirectory)) { }
 
-    internal ProjectCoordinator(string dataDirectory, Action<Exception>? reportError, PromotionAdmission promotion)
+    internal ProjectCoordinator(string dataDirectory, Action<Exception>? reportError, PromotionAdmission promotion,
+        HttpClient? githubHttp = null)
     {
         Settings = new(dataDirectory); var database = new RelayDatabase(dataDirectory); store = new(database);
         observation = new(database);
         technical = new SettingsStore(dataDirectory);
+        onboarding = new(dataDirectory);
+        resources = new(dataDirectory, technical);
+        this.githubHttp = githubHttp;
+        github = new(dataDirectory, Settings, githubHttp, TimeProvider.System);
+        githubLoop = RunBackgroundSweepAsync(promotion, github.SweepAsync, reportError);
         WorkService? activity = null;
         var native = NativeAdapterComposition.Create(dataDirectory, technical, Settings, store, id => activity?.IsSessionActive(id) ?? false);
         adapter = native.Sessions;
@@ -250,6 +265,49 @@ public sealed class ProjectCoordinator : IAsyncDisposable
         static Guid Required(Guid? value, string name) => value is { } id && id != Guid.Empty ? id : throw new RelayException("invalid_request", name + " is required.");
         if (!connection.Administrator && action.ActorId is { } suppliedActor && suppliedActor != caller.EndpointId)
             throw new RelayException("capability_denied", "Caller identity cannot be supplied by an agent request.");
+        if (action.Name == "create_project")
+            return await onboarding.CreateAsync(connection, Required(action.RequestId, "requestId"), action.DisplayName, token);
+        if (action.Name == "invite_project_connection")
+            return new(ProjectLink: await onboarding.InviteAsync(connection, Required(action.ProjectId, "projectId"),
+                Required(action.ConnectionId, "connectionId"), token));
+        if (action.Name == "revoke_project_connection")
+            return new(ProjectLink: await onboarding.RevokeAsync(connection, Required(action.ProjectId, "projectId"),
+                Required(action.ConnectionId, "connectionId"), token));
+        if (action.Name == "attach_project")
+            return new(ProjectLink: await onboarding.AttachAsync(connection, Required(action.ProjectId, "projectId"), token));
+        if (action.Name is "get_project_github" or "configure_project_github" or "approve_project_github" or "set_project_github_state")
+        {
+            ProjectOnboarding.DemandParticipant(connection);
+            var project = Required(action.ProjectId, "projectId");
+            return new(GitHub: action.Name switch
+            {
+                "get_project_github" => await github.ReadAsync(caller, project, token),
+                "configure_project_github" => await github.ConfigureAsync(caller, project, action.GitHubChange ??
+                    throw new RelayException("invalid_request", "Expected GitHub connector settings.", false), token),
+                "approve_project_github" => await github.ApproveAsync(caller, project, action.GitHubApprovalComment ??
+                    throw new RelayException("invalid_request", "Expected the repository owner's comment ID.", false), action.ExpectedState ?? "", token),
+                _ => await github.SetStateAsync(caller, project, action.State ?? "", action.ExpectedState ?? "", token)
+            });
+        }
+        if (action.Name is "get_project_setup" or "get_project_environments" or "put_project_participant" or "put_project_workspace")
+        {
+            ProjectOnboarding.DemandParticipant(connection);
+            var project = Required(action.ProjectId, "projectId");
+            if (action.Name == "get_project_setup")
+                return new(ProjectSetup: Settings.ReadSetup(caller, project));
+            if (action.Name == "get_project_environments")
+            {
+                Settings.DemandProjectManager(Settings.Load(), caller, project);
+                return new(ProjectEnvironments: resources.Environments());
+            }
+            using var admission = Application.Admission.Enter(project);
+            var endpoint = Required(action.EndpointId, "endpointId");
+            return action.Name == "put_project_participant"
+                ? new(Participant: await Settings.PutParticipantAsync(caller, project, endpoint, action.ParticipantChange ??
+                    throw new RelayException("invalid_request", "Expected participant details.", false), resources, token))
+                : new(Workspace: await Settings.PutWorkspaceAsync(caller, project, Required(action.WorkspaceId, "workspaceId"), endpoint,
+                    action.WorkspaceDefinition ?? throw new RelayException("invalid_request", "Expected workspace details.", false), resources, token));
+        }
         if (action.Name == "set_project_state")
         {
             if (action.ProjectId is not { } id || id == Guid.Empty || action.State is not ("active" or "archived") || action.ExpectedState is not ("active" or "archived"))
@@ -438,7 +496,7 @@ public sealed class ProjectCoordinator : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         archiveStop.Cancel();
-        try { await Task.WhenAll(archiveLoop, replyLoop, reactionLoop, followUpLoop, workspaceLoop); }
-        finally { archiveStop.Dispose(); await Work.DisposeAsync(); }
+        try { await Task.WhenAll(archiveLoop, replyLoop, reactionLoop, followUpLoop, workspaceLoop, githubLoop); }
+        finally { githubHttp?.Dispose(); archiveStop.Dispose(); await Work.DisposeAsync(); }
     }
 }

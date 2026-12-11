@@ -5,6 +5,14 @@ namespace AgentRelay.Infrastructure;
 // Composition-owned locations. User workspaces and explicit output directories are separate contracts.
 public static class RuntimePaths
 {
+    /// <summary>Pass an absolute path to native Windows components that do not enable long paths.</summary>
+    internal static string WindowsExtendedPath(string path)
+    {
+        path = Path.GetFullPath(path);
+        if (!OperatingSystem.IsWindows() || path.StartsWith(@"\\?\", StringComparison.Ordinal)) return path;
+        return path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
+    }
+
     public static string? InstallationRoot(string? binaryDirectory = null)
     {
         var folder = Path.GetFullPath(binaryDirectory ?? AppContext.BaseDirectory);
@@ -63,6 +71,14 @@ public static class RuntimePaths
     }
 
     public static string SessionWorkspace(string data, Guid session) => Path.Combine(Path.GetFullPath(data), "workspaces", session.ToString("N"));
+    public static string ManagedProjectWorkspaces(string data)
+    {
+        var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(data));
+        var root = new DirectoryInfo(path).Parent?.Parent?.Parent?.Parent?.FullName;
+        if (root is not null && string.Equals(PortableDataDirectory(root), path, StringComparison.OrdinalIgnoreCase))
+            return Path.Combine(root, "project-workspaces");
+        return path + ".project-workspaces";
+    }
     public static string TransferPartial(string data, Guid request) => Path.Combine(Path.GetFullPath(data), "staging", "transfers", request.ToString("D") + ".part");
     public static void DemandPrivatePath(string path)
     {
