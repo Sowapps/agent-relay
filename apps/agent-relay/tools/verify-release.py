@@ -14,7 +14,7 @@ import subprocess
 import time
 
 from relay_mcp import McpRpc
-from portable_fixture import require, run, prepare_fixture
+from portable_fixture import BASE_MCP_GUIDES, GITHUB_MCP_GUIDE, require, run, prepare_fixture
 from release_artifact import (
     EXTRACTED_DIRECTORY, MANIFEST_FILE, VERIFICATION_FILE, archive_path, declared_checksum,
     extract_archive, read_json, sha256, verified_archive, qualified_archive, verification_directory,
@@ -23,7 +23,6 @@ from deployment import exclusive
 
 
 EXPECTED_TOOLS = 4
-EXPECTED_RESOURCES = 5
 
 
 def extract_package(directory, version):
@@ -66,7 +65,10 @@ def verify_mcp(extracted, command, project_ids, version, environment, errors):
         require(client.initialization['serverInfo']['version'] == version, 'Unexpected MCP server version')
         require(len(client.inventory) == EXPECTED_TOOLS, 'Unexpected MCP tool count')
         listed = client.call('resources/list')['resources']
-        require(len(listed) == EXPECTED_RESOURCES, 'Unexpected MCP resource count')
+        registry = read_json(extracted / 'app/mcp-operations.json')
+        has_project_credentials = any(item['id'] == 'begin_project_github_credential' for item in registry['operations'])
+        expected_guides = BASE_MCP_GUIDES | ({GITHUB_MCP_GUIDE} if has_project_credentials else set())
+        require({item['uri'] for item in listed} == expected_guides, 'Unexpected MCP resource inventory')
         for item in listed:
             contents = client.call('resources/read', {'uri': item['uri']})['contents'][0]
             expected = (extracted / 'app/documentation' / item['name']).read_text(encoding='utf-8-sig')

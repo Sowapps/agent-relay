@@ -8,6 +8,13 @@ import subprocess
 from release_artifact import VERIFICATION_FILE, qualified_archive, verified_archive, extract_archive, read_json
 
 
+BASE_MCP_GUIDES = frozenset({
+    'agent-relay://docs/quickstart', 'agent-relay://docs/tools', 'agent-relay://docs/bootstrap',
+    'agent-relay://docs/new-project-request', 'agent-relay://docs/portable-release',
+})
+GITHUB_MCP_GUIDE = 'agent-relay://docs/github-connector'
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
