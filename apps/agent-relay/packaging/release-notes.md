@@ -1,4 +1,6 @@
-# Agent Relay v1.2.18
+# Agent Relay v1.2.19
+
+Registered non-root Codex and Claude WSL profiles can allocate private project workspaces directly through MCP. Existing workspaces and custom roots keep their current paths.
 
 Project managers can request and follow WSL environment approval through MCP and allocate a workspace once the profile is approved. A host-authorized reviewer can decide requests from MCP without gaining unrelated project capabilities.
 
