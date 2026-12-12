@@ -33,15 +33,17 @@ internal static class McpProjectOnboardingScenarios
             """, new { Path = native.Root, Agent = LocalAgentCommunicationScenarios.FixtureAgent });
         Check(setup.ExitCode == 0, setup.Error);
         var session = Guid.NewGuid();
-        try { await RunFixtureAsync(data, wsl, session); }
+        string? defaultWorkspace = null;
+        try { await RunFixtureAsync(data, wsl, session, path => defaultWorkspace = path); }
         finally
         {
-            var cleanup = await LocalAgentCommunicationScenarios.CleanupFixtureAsync(Linux, native.Root, [session]);
+            var cleanup = await LocalAgentCommunicationScenarios.CleanupFixtureAsync(Linux, native.Root, [session], defaultWorkspace);
             Check(cleanup.ExitCode == 0, cleanup.Error);
         }
     }
 
-    private static async Task RunFixtureAsync(string data, (string Distribution, string User, string Root)? wsl, Guid? nativeSession = null)
+    private static async Task RunFixtureAsync(string data, (string Distribution, string User, string Root)? wsl,
+        Guid? nativeSession = null, Action<string>? recordSessionWorkspace = null)
     {
         var old = Guid.NewGuid();
         var owner = Guid.NewGuid();
@@ -156,7 +158,31 @@ internal static class McpProjectOnboardingScenarios
             if (wsl is { } nativeEnvironment)
             {
                 var before = await Manage("get_project_environments", new { project_id = project });
-                Check(before.GetProperty("projectEnvironments").GetArrayLength() == 1, "No WSL root is configured for the test project");
+                Check(before.GetProperty("projectEnvironments").GetArrayLength() == 3, "The registered Codex and Claude profiles are usable without a separate approval");
+                foreach (var profile in new[] { "fixture", "fixture-claude" })
+                {
+                    var managedEndpointId = Guid.NewGuid();
+                    var managedWorkspaceId = Guid.NewGuid();
+                    var participant = await Manage("put_project_participant", new { project_id = project, endpoint_id = managedEndpointId,
+                        name = "Default managed WSL participant", role = "secondary", environment = "wsl:" + profile, expected_revision = "new" });
+                    Check(Error(participant) is null, participant.GetRawText());
+                    var managed = await Manage("put_project_workspace", new { project_id = project, endpoint_id = managedEndpointId,
+                        workspace_id = managedWorkspaceId, name = "Default managed WSL workspace", expected_revision = "new" });
+                    Check(Error(managed) is null, managed.GetRawText());
+                    var managedPath = managed.GetProperty("workspace").GetProperty("workspace").GetProperty("location").GetString()!;
+                    var suffix = "/.agent-relay-workspaces/agent-relay-" + project.ToString("N") + "-" + profile +
+                        "/" + project.ToString("N") + "-" + managedWorkspaceId.ToString("N");
+                    Check(managedPath.EndsWith(suffix, StringComparison.Ordinal), "Allocation must use the private default, even with no approved request");
+                    if (profile == "fixture" && nativeSession is { } session)
+                    {
+                        recordSessionWorkspace!(managedPath);
+                        await VerifyNativeSessionAsync(project, managedEndpointId, managedWorkspaceId, session);
+                    }
+                    var cleanup = await LocalProcess.RunAsync("wsl.exe", ["-d", nativeEnvironment.Distribution, "-u", nativeEnvironment.User,
+                        "--exec", "/usr/bin/rmdir", "--", managedPath, managedPath[..managedPath.LastIndexOf('/')]], "", TimeSpan.FromSeconds(10), token);
+                    Check(cleanup.ExitCode == 0, cleanup.Error);
+                }
+                Console.WriteLine("MCP_PROJECT_WSL_DEFAULT_ALLOCATION=PASS");
                 await ApproveEnvironmentAsync("fixture");
                 await ApproveEnvironmentAsync("fixture-claude");
                 var after = await Manage("get_project_environments", new { project_id = project });
@@ -176,7 +202,6 @@ internal static class McpProjectOnboardingScenarios
                 Check(path == nativeEnvironment.Root + "/agent-relay-" + project.ToString("N") + "-fixture/" +
                     project.ToString("N") + "-" + nativeWorkspace.ToString("N"), "WSL directory is scoped to the test project");
                 Console.WriteLine("MCP_PROJECT_WSL_ALLOCATION=PASS");
-                if (nativeSession is { } session) await VerifyNativeSessionAsync(project, nativeEndpoint, nativeWorkspace, session);
 
                 async Task ApproveEnvironmentAsync(string profile)
                 {

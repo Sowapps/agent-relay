@@ -23,7 +23,7 @@ internal sealed class ProjectResources(string data, SettingsStore technical, Pro
             ? profile with { ProjectWorkspaceRoot = root } : profile);
         return [
             new(new("local", "local-files", "Local project files"), "local"),
-            ..profiles.Where(item => item.ProjectWorkspaceRoot is not null).Select(item =>
+            ..profiles.Where(item => item.ProjectWorkspaceRoot is not null || SupportsManagedRoot(item)).Select(item =>
                 new Environment(new("wsl:" + item.Id, item.Client == "command" ? "wsl-command" : "wsl-agent", item.Name), item.Id, item)),
             ..(settings.WindowsCommands ?? []).Where(item => item.AllowProjectBinding).Select(item =>
                 new Environment(new("windows:" + item.Id, "windows-command", item.Id), item.Id))
@@ -49,7 +49,7 @@ internal sealed class ProjectResources(string data, SettingsStore technical, Pro
         string location;
         if (environment.Wsl is { } wsl)
         {
-            var root = wsl.ProjectWorkspaceRoot!;
+            var root = wsl.ProjectWorkspaceRoot ?? await PrepareManagedRootAsync(wsl, project, token);
             if (!ValidWslRoot(root))
                 throw new RelayException("project_environment_unavailable", "The registered WSL workspace root is invalid.", false);
             await DemandCanonicalWslPathAsync(wsl, root, token);
@@ -69,6 +69,25 @@ internal sealed class ProjectResources(string data, SettingsStore technical, Pro
         if (environment.Wsl is { } profile)
             await WorkspaceIdentity.VerifyNativeAsync(new RelayDatabase(data), profile, workspace, token);
         return workspace;
+    }
+
+    private static bool SupportsManagedRoot(WslProfile profile) =>
+        profile.User != "root" && profile.Client is "codex" or "claude";
+
+    private static async Task<string> PrepareManagedRootAsync(WslProfile profile, Guid project, CancellationToken token)
+    {
+        var account = await WslAsync(profile, ["/usr/bin/getent", "passwd", profile.User], token);
+        var fields = account.Output.TrimEnd('\r', '\n').Split(':');
+        if (account.ExitCode != 0 || fields.Length != 7 || fields[0] != profile.User ||
+            !uint.TryParse(fields[2], out var uid) || uid == 0 || !ValidWslRoot(fields[5]))
+            throw new RelayException("project_environment_unavailable",
+                "The registered WSL account must have a non-root identity and a usable home directory.", false);
+
+        var home = fields[5];
+        await DemandCanonicalWslPathAsync(profile, home, token);
+        var parent = home + "/.agent-relay-workspaces";
+        await EnsurePrivateWslDirectoryAsync(profile, parent, token);
+        return await PrepareProjectRootAsync(profile, project, parent, token);
     }
 
     internal static async Task<string> PrepareProjectRootAsync(WslProfile profile, Guid project, string? parent, CancellationToken token)

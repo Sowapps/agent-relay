@@ -176,7 +176,7 @@ internal static class LocalAgentCommunicationScenarios
     }
 
     internal static Task<ProcessOutput> CleanupFixtureAsync(Func<string, object, Task<ProcessOutput>> linux, string space,
-        IEnumerable<Guid> roots) => linux("""
+        IEnumerable<Guid> roots, string? managedWorkspace = null) => linux("""
                 import json,pathlib,shutil,subprocess,sys,uuid
                 c=json.load(sys.stdin); root=pathlib.Path(c['path'])
                 assert root.parent == pathlib.Path('/tmp') and root.name.startswith(('agent-relay-local-', 'agent-relay-mcp-onboarding.'))
@@ -187,11 +187,13 @@ internal static class LocalAgentCommunicationScenarios
                     if not p.exists(): continue
                     assert json.loads((p/'provision-owner.json').read_text())['sessionId']==str(identifier)
                     contexts=[json.loads(v.read_text()) for v in p.glob('*/context.json')]
-                    assert len(contexts)==1 and pathlib.Path(contexts[0]['workspace']).is_relative_to(root)
+                    assert len(contexts)==1
+                    workspace=pathlib.Path(contexts[0]['workspace'])
+                    assert workspace.is_relative_to(root) or str(workspace)==c['managedWorkspace']
                     subprocess.run(['tmux','-S',str(p/'tmux.sock'),'kill-server'],capture_output=True,check=False)
                     shutil.rmtree(p)
                 shutil.rmtree(root)
-                """, new { Path = space, Roots = roots.Select(RuntimePaths.NativeSession) });
+                """, new { Path = space, Roots = roots.Select(RuntimePaths.NativeSession), ManagedWorkspace = managedWorkspace });
 
     private static Guid Key(string input) => new(SHA256.HashData(Encoding.UTF8.GetBytes(input)).AsSpan(0, 16));
     private static string? Code(JsonElement result) => result.TryGetProperty("error", out var error) ? error.GetProperty("code").GetString() : null;
