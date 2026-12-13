@@ -44,7 +44,7 @@ public static class McpToolCatalog
     }
     private static object Session() => new { session_id = Id() };
     private static object Message() => new { session_id = Id(), text = Text(8000), request_id = Id(), task_id = Id() };
-    private static object Query(bool includeDeleted = false)
+    private static object Query(bool includeDeleted = false, bool snapshots = false)
     {
         var properties = new Dictionary<string, object>
         {
@@ -53,6 +53,12 @@ public static class McpToolCatalog
             ["cursor"] = new { type = "integer", minimum = 0 }, ["limit"] = new { type = "integer", minimum = 1, maximum = 100 }
         };
         if (includeDeleted) properties["include_deleted"] = Flag();
+        if (snapshots)
+        {
+            properties["consistent"] = Flag();
+            properties["snapshot_token"] = Id();
+            properties["release_snapshot"] = Flag();
+        }
         return properties;
     }
     private static object Location() => new { type = "object", properties = new { endpoint_id = Id(), workspace_id = Id(), path = Text(500) },
@@ -253,6 +259,8 @@ public static class McpToolCatalog
             a => new("list_results", Query: a.Query()), Query(), "project_id"),
         Register("list_results", "Page project results. Set include_deleted to retrieve records removed from ordinary history.",
             Query(includeDeleted: true), ["project_id"], a => new("list_results", Query: a.Query()), false, revision: 2),
+        Register("list_results", "Page project results. Set consistent=true to capture a view; continue or release with its snapshot_token.",
+            Query(includeDeleted: true, snapshots: true), ["project_id"], a => new("list_results", Query: a.Query()), false, revision: 3),
         Tool("list_events", "Page durable project/task/attempt state transitions, newest first. Use task_id to follow related operations without exposing other projects.",
             a => new("list_events", Query: a.Query()), Query(), "project_id"),
         Tool("send_participant_message", "Send durable text to a known project participant regardless of their connector. Retain the message_id. Reply using the same operation with in_reply_to.",
@@ -318,7 +326,9 @@ public static class McpToolCatalog
             Text("kind"), Text("state"), Text("search"), Text("since") is { } since ? DateTimeOffset.Parse(since) : null,
             Text("until") is { } until ? DateTimeOffset.Parse(until) : null, Value.TryGetProperty("cursor", out var cursor) ? cursor.GetInt64() : null,
             Value.TryGetProperty("limit", out var limit) ? limit.GetInt32() : 50,
-            Value.TryGetProperty("include_deleted", out var includeDeleted) && includeDeleted.GetBoolean());
+            Value.TryGetProperty("include_deleted", out var includeDeleted) && includeDeleted.GetBoolean(),
+            Value.TryGetProperty("consistent", out var consistent) && consistent.GetBoolean(), Id("snapshot_token"),
+            Value.TryGetProperty("release_snapshot", out var releaseSnapshot) && releaseSnapshot.GetBoolean());
         internal ArtifactLocation Location(string key)
         {
             var location = Value.GetProperty(key);

@@ -13,8 +13,17 @@ public sealed record SessionSnapshot(Guid Id, string Name, OperationScope Scope,
 public sealed record SessionActivityObservation(Guid SessionId, string State, DateTimeOffset ObservedAt, Guid? RequestId = null);
 public sealed record ReadQuery(Guid ProjectId, Guid? EndpointId = null, Guid? SessionId = null, Guid? TaskId = null,
     string? Kind = null, string? State = null, string? Search = null, DateTimeOffset? Since = null, DateTimeOffset? Until = null,
-    long? Cursor = null, int Limit = 50, bool IncludeDeleted = false);
-public sealed record ReadPage<T>(IReadOnlyList<T> Items, long? NextCursor, bool HasMore, IReadOnlyList<string>? Warnings = null);
+    long? Cursor = null, int Limit = 50, bool IncludeDeleted = false, bool Consistent = false, Guid? SnapshotToken = null,
+    bool ReleaseSnapshot = false);
+public sealed record ResultsSnapshotStatus(Guid Token, long CapturedRevision, long CurrentRevision, DateTimeOffset ExpiresAt,
+    bool Released = false)
+{
+    public bool ChangedSinceCapture => CapturedRevision != CurrentRevision;
+}
+public sealed record ResultsReadAccess(Guid ConnectionId, Guid EndpointId, string PolicyRevision);
+public sealed record ReadPage<T>(IReadOnlyList<T> Items, long? NextCursor, bool HasMore, IReadOnlyList<string>? Warnings = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    ResultsSnapshotStatus? Snapshot = null);
 public sealed record HostReport(Guid EndpointId, IReadOnlyDictionary<string, string> Facts);
 public interface IHostInspector { Task<HostReport> InspectAsync(RelayEndpoint endpoint, CancellationToken token); }
 public interface IOperationRecovery { Task<WorkRecord> ReconcileAsync(WorkRecord record, CancellationToken token); }
@@ -52,6 +61,8 @@ public interface IRelaySessions
 public interface IRelayJournal
 {
     Task<ReadPage<WorkRecord>> OperationsAsync(ReadQuery query, CancellationToken token);
+    Task<ReadPage<WorkRecord>> SnapshotOperationsAsync(ReadQuery query, ResultsReadAccess access, CancellationToken token) =>
+        throw new RelayException("adapter_unavailable", "This journal does not support consistent result pagination.", false);
     Task<ReadPage<InboxMessage>> MessagesAsync(ReadQuery query, Guid recipientId, CancellationToken token);
     Task<ReadPage<WorkEvent>> EventsAsync(ReadQuery query, CancellationToken token);
     Task<InboxMessage?> FindParticipantMessageAsync(Guid project, Guid id, CancellationToken token) =>
@@ -419,8 +430,25 @@ public sealed partial class RelayApplication(ProjectPolicy policy, WorkService w
         return await (transfers ?? throw new RelayException("adapter_unavailable", "No transfer-maintenance adapter is installed.")).PartialAsync(record.Request, remove, token);
     }
 
-    public Task<ReadPage<WorkRecord>> ResultsAsync(CallerIdentity caller, ReadQuery query, CancellationToken token)
-    { using var policySnapshot = policy.Pin(); DemandRequestRead(caller, query.ProjectId); return journal.OperationsAsync(query, token); }
+    public async Task<ReadPage<WorkRecord>> ResultsAsync(CallerIdentity caller, ReadQuery query, CancellationToken token,
+        Guid connectionId = default)
+    {
+        using var policySnapshot = policy.Pin();
+        DemandRequestRead(caller, query.ProjectId);
+        if (!query.Consistent && query.SnapshotToken is null && !query.ReleaseSnapshot)
+            return await journal.OperationsAsync(query, token);
+        if (connectionId == Guid.Empty)
+            throw new RelayException("capability_denied", "Consistent pagination requires a bound MCP connection.", false);
+        var config = policy.Configuration();
+        var member = config.Memberships.Single(item => item.ProjectId == query.ProjectId && item.EndpointId == caller.EndpointId);
+        var project = config.Projects.Single(item => item.Id == query.ProjectId);
+        var policyRevision = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            project.Enabled, project.ArchiveRequested, member.ResultsAccessGeneration,
+            History = member.ResultsGrants().History, ManageRequests = member.ResultsGrants().ManageRequests
+        });
+        return await journal.SnapshotOperationsAsync(query, new(connectionId, caller.EndpointId, policyRevision), token);
+    }
     public Task<ReadPage<WorkEvent>> EventsAsync(CallerIdentity caller, ReadQuery query, CancellationToken token)
     { using var policySnapshot = policy.Pin(); DemandRequestRead(caller, query.ProjectId); return journal.EventsAsync(query, token); }
 

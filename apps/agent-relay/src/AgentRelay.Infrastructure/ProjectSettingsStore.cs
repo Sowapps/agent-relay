@@ -136,7 +136,19 @@ public sealed partial class ProjectSettingsStore(string dataDirectory) : IProjec
     }
     private void SaveCore(ProjectConfiguration configuration)
     {
-        if (File.Exists(path)) File.Copy(path, path + ".before-" + DateTimeOffset.UtcNow.ToString("yyyyMMddTHHmmssfffffffZ"));
+        var existing = File.Exists(path);
+        var previousMembers = Load().Memberships.ToDictionary(member => (member.ProjectId, member.EndpointId));
+        configuration = configuration with
+        {
+            Memberships = configuration.Memberships.Select(member =>
+                member with
+                {
+                    ResultsAccessGeneration = previousMembers.TryGetValue((member.ProjectId, member.EndpointId), out var previous) &&
+                        previous.ResultsGrants() == member.ResultsGrants()
+                        ? previous.ResultsAccessGeneration : existing ? Guid.NewGuid() : null
+                }).ToArray()
+        };
+        if (existing) File.Copy(path, path + ".before-" + DateTimeOffset.UtcNow.ToString("yyyyMMddTHHmmssfffffffZ"));
         var temporary = path + ".pending-" + Guid.NewGuid().ToString("N");
         try
         {

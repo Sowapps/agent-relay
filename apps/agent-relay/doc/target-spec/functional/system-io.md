@@ -24,6 +24,10 @@ at Windows sign-out (evidence `2026-10-16-relay-runtime-is-manual-and-durable`).
 Tasks, messages, states, results and errors survive WSL shutdown and relay application restart. These data remain independent of a live terminal session
 (evidence `2026-10-16-relay-runtime-is-manual-and-durable`).
 
+### Consistent project result inventories
+
+Through MCP, an authorized agent can page a captured inventory of a project's result previews while work continues. Each page requires current authorization. Updates to a result, including changes within the same execution state, can make the captured inventory older than the current journal. An alert that changes no result leaves the result revision unchanged. An expired or invalidated read has an explicit restart path (evidence `2026-12-13-consistent-result-pagination`). See [consistent result pagination](../../using/mcp-tools.md#read-a-consistent-inventory-of-results).
+
 ## Failure isolation and recovery
 
 Relay handles and retains errors with an identifiable cause and a recovery path. A failure affects the operation that depends on the failed condition, while unrelated sessions and operations remain available. A verified terminal closure must allow the original conversation to reopen when its prior runtime no longer owns it. The previous request keeps its outcome and any uncertainty about effects, and reopening never replays it (evidence `2026-11-26-relay-failure-isolation-and-recovery`).

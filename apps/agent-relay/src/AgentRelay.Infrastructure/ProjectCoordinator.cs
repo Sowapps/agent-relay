@@ -131,7 +131,8 @@ public sealed class ProjectCoordinator : IAsyncDisposable
         var executor = native.Executor;
         Work = new(store, executor, () => Settings.Load().Endpoints.Select(endpoint => new WorkCapability(endpoint.Id.ToString("D"), true, true, true)).ToArray(), technical.Load().MaximumConcurrency);
         activity = Work;
-        Application = new(new(Settings), Work, adapter, new ProjectJournal(database), new EndpointDiagnostics(technical), executor, executor, Settings);
+        var journal = new ProjectJournal(database);
+        Application = new(new(Settings), Work, adapter, journal, new EndpointDiagnostics(technical), executor, executor, Settings);
         reactions = new(new SqliteProjectReactions(database), new(Settings), Work, native.ReactionRelease,
             (endpoint, rule) => ScopedCommands.ValidateTarget(technical.Load(), endpoint, rule), id => Application.Admission.EnterWork(id, "dispatch_project_reaction"), executor);
         reactionLoop = RunBackgroundSweepAsync(promotion, token => reactions.SweepAsync(DateTimeOffset.UtcNow, token), reportError);
@@ -147,6 +148,7 @@ public sealed class ProjectCoordinator : IAsyncDisposable
             {
                 while (await timer.WaitForNextTickAsync(archiveStop.Token))
                 {
+                    journal.PruneResultSnapshots();
                     using var admission = promotion.TryEnter();
                     if (admission is null) continue;
                     try { await replies.SweepAsync(archiveStop.Token); }
@@ -488,7 +490,8 @@ public sealed class ProjectCoordinator : IAsyncDisposable
             "reschedule_project_request" => new(Operation: await Application.RescheduleRequestAsync(caller,
                 Required(action.RequestId, "requestId"), Required(action.AfterRequestId, "newRequestId"), action.SessionId, action.Text, token)),
             "inspect_transfer" or "cleanup_transfer" => new(Partial: await Application.TransferPartialAsync(caller, Required(action.RequestId, "requestId"), action.Name == "cleanup_transfer", token)),
-            "list_results" => new(Operations: await Application.ResultsAsync(caller, action.Query ?? new(Required(action.ProjectId, "projectId")), token)),
+            "list_results" => new(Operations: await Application.ResultsAsync(caller, action.Query ?? new(Required(action.ProjectId, "projectId")),
+                token, connection.ConnectionId)),
             "list_events" => new(Events: await Application.EventsAsync(caller, action.Query ?? new(Required(action.ProjectId, "projectId")), token)),
             "read_inbox" => new(Messages: await Application.InboxAsync(caller, action.Query ?? new(Required(action.ProjectId, "projectId")), token)),
             _ => throw new RelayException("invalid_operation", "Unsupported project operation.")

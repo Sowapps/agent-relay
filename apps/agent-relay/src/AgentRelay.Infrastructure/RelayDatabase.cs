@@ -27,6 +27,28 @@ public sealed class RelayDatabase
         command.CommandText = $$"""
             CREATE TABLE IF NOT EXISTS exchanges(request_id TEXT PRIMARY KEY,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS work(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS result_revisions(project_id TEXT PRIMARY KEY,revision INTEGER NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS work_result_revision_insert AFTER INSERT ON work BEGIN
+                INSERT INTO result_revisions(project_id,revision)
+                SELECT json_extract(new.payload,'$.request.scope.projectId'),1
+                WHERE json_extract(new.payload,'$.request.scope.projectId') IS NOT NULL
+                ON CONFLICT(project_id) DO UPDATE SET revision=revision+1;
+            END;
+            CREATE TRIGGER IF NOT EXISTS work_result_revision_update AFTER UPDATE OF payload ON work
+            WHEN old.payload IS NOT new.payload BEGIN
+                INSERT INTO result_revisions(project_id,revision)
+                SELECT project_id,1 FROM (
+                    SELECT json_extract(old.payload,'$.request.scope.projectId') AS project_id
+                    UNION SELECT json_extract(new.payload,'$.request.scope.projectId')
+                ) WHERE project_id IS NOT NULL
+                ON CONFLICT(project_id) DO UPDATE SET revision=revision+1;
+            END;
+            CREATE TRIGGER IF NOT EXISTS work_result_revision_delete AFTER DELETE ON work BEGIN
+                INSERT INTO result_revisions(project_id,revision)
+                SELECT json_extract(old.payload,'$.request.scope.projectId'),1
+                WHERE json_extract(old.payload,'$.request.scope.projectId') IS NOT NULL
+                ON CONFLICT(project_id) DO UPDATE SET revision=revision+1;
+            END;
             CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS session_runtime(id TEXT PRIMARY KEY,payload TEXT NOT NULL);

@@ -19,7 +19,13 @@ public sealed record WorkspaceAccess(Guid WorkspaceId, bool Read, bool Write = f
 public sealed record SessionMandate(Guid SessionId, Guid OwnerId, string[] Capabilities);
 public sealed record ProjectMembership(Guid ProjectId, Guid EndpointId, string Role, string[] Capabilities,
     WorkspaceAccess[] Workspaces, string[]? CommandIds = null, Guid[]? MessageTargets = null,
-    SessionMandate[]? SessionMandates = null, Guid? NativeConnectionId = null);
+    SessionMandate[]? SessionMandates = null, Guid? NativeConnectionId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Guid? ResultsAccessGeneration = null)
+{
+    public (bool History, bool ManageRequests) ResultsGrants() =>
+        (Capabilities.Contains(RelayCapabilities.ReadHistory), Capabilities.Contains(RelayCapabilities.ManageProjectRequests));
+}
 public sealed record ProjectConfiguration(int Version, RelayProject[] Projects, RelayEndpoint[] Endpoints,
     RelayWorkspace[] Workspaces, ProjectMembership[] Memberships);
 public sealed record CallerIdentity(Guid EndpointId, Guid[] ProjectIds);

@@ -2,6 +2,7 @@ using AgentRelay.Core;
 using AgentRelay.Infrastructure;
 using System.IO.Pipes;
 
+if (args.Length == 2 && args[0] == "result-pagination") { await ResultPaginationScenarios.RunAsync(Path.GetFullPath(args[1])); return; }
 if (args.Length == 2 && args[0] == "mcp-project-onboarding") { await McpProjectOnboardingScenarios.RunAsync(Path.GetFullPath(args[1])); return; }
 if (args.Length is 5 or 7 && args[0] == "mcp-project-onboarding-wsl")
 {

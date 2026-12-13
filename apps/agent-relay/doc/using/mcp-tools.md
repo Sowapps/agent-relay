@@ -109,12 +109,21 @@ Local file allocation is available by default. Windows command profiles appear w
 | cancel_operation | request_id | Record targeted cancellation; optional text in revision 2 |
 | inspect_transfer | request_id | Inspect owned partial of an idle transfer |
 | cleanup_transfer | request_id | Explicitly remove only owned temporary partial, preserve final file |
-| list_results | project_id | Query fields below; newest-first previews |
+| list_results | project_id | Query fields below; newest-first previews. Revision 3 supports consistent pagination |
 | list_events | project_id | Newest-first state events and project incidents. Search by diagnostic, call or request ID, operation or error code |
 | read_inbox | project_id | Query fields below; native import, oldest-first consumer cursor |
 | transfer_file | session_id, source, destination | request_id, replace; one file with explicit artifact identities |
 
 Common query fields: endpoint_id, session_id, task_id, kind, state, search, since, until, cursor, limit. Limit1..100; cursor nonnegative; search at most200 characters. Since/until are explicit timestamp strings; use ISO8601 with offset. Not every query field is meaningful for every collection: session records have no general creation/activity timestamp contract. Do not infer dates from session UUIDs or names.
+
+### Read a consistent inventory of results
+
+1. Discover and call `list_results` revision 3 with `project_id`, the desired filters (including `include_deleted`), and `consistent: true`, without a cursor.
+2. Keep `operations.snapshot.token` and pass it as `snapshot_token` with the same project and filters and the returned `nextCursor`. Use the latest returned cursor until `hasMore` is false. Use the same token and cursor to retry an interrupted read.
+3. Use `snapshot.changedSinceCapture` to determine whether the project journal changed during the scan. The result remains a complete inventory as of `capturedRevision`. An event-only warning leaves that revision unchanged; a change to a retained result, including one in the same execution state, advances the project's revision. Begin a fresh snapshot if you need newer data. Use `get_result` for current full details of a known request.
+4. Release the capture by calling revision 3 with the same project, filters and token, `release_snapshot: true`, and no cursor. Each capture expires after ten minutes and is local to the authenticated connection and running host. Revised or revoked read grants can invalidate it. If the relay returns `results_snapshot_expired` or `results_snapshot_access_changed`, start a new inventory and discard the incomplete one. For `results_snapshot_query_changed`, use the original filters.
+
+Pages default to 50 previews, up to 100 and 400 KiB of serialized items. Captures retain up to 20,000 matching previews and 32 MiB each. If `results_snapshot_too_large` is returned, narrow the date range or filters. If `results_snapshot_capacity` is returned, release a capture or wait for expiry. Reading a snapshot holds no SQLite transaction between calls. Revisions 1 and 2, and revision 3 without the snapshot options, continue to return live pages.
 
 source/destination each require `{endpoint_id, workspace_id, path}`; path is relative, at most500characters. replace defaults false. Session name at most120characters. Sent session text at most8000characters. Unknown fields/type mismatches are refused. The participant-facing server enforces the bound identity/project scope; requests cannot supply an arbitrary actor_id.
 

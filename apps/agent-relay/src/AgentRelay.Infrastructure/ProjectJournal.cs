@@ -1,11 +1,65 @@
 using AgentRelay.Core;
+using Microsoft.Data.Sqlite;
 
 namespace AgentRelay.Infrastructure;
 
-public sealed class ProjectJournal(RelayDatabase database) : IRelayJournal
+public sealed class ProjectJournal(RelayDatabase database, TimeProvider? clock = null) : IRelayJournal
 {
+    internal const int PageByteLimit = 400 * 1024;
+    private readonly ResultReadSnapshots resultSnapshots = new(clock ?? TimeProvider.System);
+    internal void PruneResultSnapshots() => resultSnapshots.PruneExpired();
+
     public Task<ReadPage<WorkRecord>> OperationsAsync(ReadQuery query, CancellationToken token) =>
         ReadAsync<WorkRecord>("work", query, null, token);
+    public async Task<ReadPage<WorkRecord>> SnapshotOperationsAsync(ReadQuery query, ResultsReadAccess access, CancellationToken token)
+    {
+        ValidateQuery(query);
+        if (query.SnapshotToken is { } snapshot)
+            return await resultSnapshots.ReadAsync(snapshot, query, access, ReadResultRevisionAsync, token);
+        if (!query.Consistent || query.Cursor is not null || query.ReleaseSnapshot)
+            throw new RelayException("invalid_query", "Start a consistent result read without a cursor, or supply an existing snapshot token.", false);
+        return await resultSnapshots.CaptureAsync(query, access, CaptureResultsAsync, ReadResultRevisionAsync, token);
+    }
+
+    private async Task<(long Revision, List<byte[]> Rows)> CaptureResultsAsync(ReadQuery query, CancellationToken token)
+    {
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction(deferred: true);
+        var revision = await ResultRevisionAsync(connection, transaction, query.ProjectId, token);
+        using var command = ReadCommand(connection, "work", query, null, false, null, bounded: false);
+        command.Transaction = transaction;
+        using var reader = await command.ExecuteReaderAsync(token);
+        var rows = new List<byte[]>();
+        var bytes = 0;
+        while (await reader.ReadAsync(token))
+        {
+            var preview = Preview(RelayJson.Deserialize<WorkRecord>(reader.GetString(1)));
+            var serialized = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(preview, RelayJson.Options);
+            if (serialized.Length > PageByteLimit)
+                throw new RelayException("result_too_large", "A result exceeds the page budget; use its exact operation or artifact reference.", false);
+            bytes += serialized.Length;
+            if (bytes > ResultReadSnapshots.MaxCaptureBytes || rows.Count == ResultReadSnapshots.MaxCaptureRows)
+                throw new RelayException("results_snapshot_too_large", "Narrow the result filters or date range before taking a consistent snapshot.", false);
+            rows.Add(serialized);
+        }
+        return (revision, rows);
+    }
+
+    private async Task<long> ReadResultRevisionAsync(Guid project, CancellationToken token)
+    {
+        using var connection = database.Open();
+        return await ResultRevisionAsync(connection, null, project, token);
+    }
+
+    private static async Task<long> ResultRevisionAsync(SqliteConnection connection, SqliteTransaction? transaction,
+        Guid project, CancellationToken token)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT revision FROM result_revisions WHERE project_id=$project";
+        command.Parameters.AddWithValue("$project", project.ToString("D"));
+        return await command.ExecuteScalarAsync(token) is long revision ? revision : 0;
+    }
     public Task<ReadPage<InboxMessage>> MessagesAsync(ReadQuery query, Guid recipientId, CancellationToken token) =>
         ReadAsync<InboxMessage>("inbox", query, recipientId, token);
     public Task<ReadPage<RelaySession>> SessionsAsync(ReadQuery query, Guid ownerId, CancellationToken token, SessionMandate[]? mandates = null) =>
@@ -68,9 +122,43 @@ public sealed class ProjectJournal(RelayDatabase database) : IRelayJournal
     private async Task<ReadPage<T>> ReadAsync<T>(string table, ReadQuery query, Guid? recipient, CancellationToken token,
         bool incrementalInbox = true, SessionMandate[]? mandates = null)
     {
+        ValidateQuery(query);
+        var incremental = table == "inbox" && incrementalInbox;
+        using var connection = database.Open();
+        using var command = ReadCommand(connection, table, query, recipient, incremental, mandates);
+        using var reader = await command.ExecuteReaderAsync(token);
+        var items = new List<T>(); long? last = null; var more = false; var payloadBytes = 0;
+        while (await reader.ReadAsync(token))
+        {
+            if (items.Count == query.Limit) { more = true; break; }
+            var item = RelayJson.Deserialize<T>(reader.GetString(1));
+            if (item is WorkRecord record) item = (T)(object)Preview(record);
+            var size = System.Text.Encoding.UTF8.GetByteCount(RelayJson.Serialize(item));
+            if (items.Count > 0 && payloadBytes + size > PageByteLimit) { more = true; break; }
+            if (size > PageByteLimit) throw new RelayException("result_too_large", "A retained record exceeds the bounded page budget; use its exact operation/artifact reference.");
+            payloadBytes += size; items.Add(item); last = reader.GetInt64(0);
+        }
+        return new(items, incremental ? last ?? query.Cursor : more ? last : null, more);
+    }
+
+    private static WorkRecord Preview(WorkRecord record) => record with
+    {
+        Request = record.Request with { Text = record.Request.Text[..Math.Min(140, record.Request.Text.Length)] },
+        Result = record.Result is null ? null : record.Result with { Output = record.Result.Output[..Math.Min(1000, record.Result.Output.Length)],
+            ErrorOutput = "", Details = new Dictionary<string, string> { ["previewOnly"] = "true" } },
+        Error = record.Error?[..Math.Min(300, record.Error.Length)]
+    };
+
+    private static void ValidateQuery(ReadQuery query)
+    {
         if (query.ProjectId == Guid.Empty || query.Limit is < 1 or > 100 || query.Cursor < 0 || query.Search?.Length > 200 || query.Since > query.Until)
             throw new RelayException("invalid_query", "Expected a project, limit1..100, nonnegative cursor and valid date/search bounds.");
-        using var connection = database.Open(); using var command = connection.CreateCommand();
+    }
+
+    private static SqliteCommand ReadCommand(SqliteConnection connection, string table, ReadQuery query, Guid? recipient,
+        bool incremental, SessionMandate[]? mandates, bool bounded = true)
+    {
+        var command = connection.CreateCommand();
         var fields = table == "work" ? "request." : "";
         var scope = table == "work" ? "request.scope." : table == "sessions" ? "definition.scope." : "";
         var clauses = new List<string>();
@@ -116,27 +204,14 @@ public sealed class ProjectJournal(RelayDatabase database) : IRelayJournal
             });
             command.Parameters.AddWithValue("$search", search);
         }
-        var incremental = table == "inbox" && incrementalInbox;
         if (query.Cursor is { } cursor) { clauses.Add("rowid" + (incremental ? ">" : "<") + "$cursor"); command.Parameters.AddWithValue("$cursor", cursor); }
-        command.CommandText = "SELECT rowid,payload FROM " + table + " WHERE " + string.Join(" AND ", clauses) + " ORDER BY rowid " + (incremental ? "ASC" : "DESC") + " LIMIT $limit";
-        command.Parameters.AddWithValue("$limit", query.Limit + 1);
-        using var reader = await command.ExecuteReaderAsync(token); var items = new List<T>(); long? last = null; var more = false; var payloadBytes = 0;
-        while (await reader.ReadAsync(token))
+        command.CommandText = "SELECT rowid,payload FROM " + table + " WHERE " + string.Join(" AND ", clauses) +
+            " ORDER BY rowid " + (incremental ? "ASC" : "DESC");
+        if (bounded)
         {
-            if (items.Count == query.Limit) { more = true; break; }
-            var item = RelayJson.Deserialize<T>(reader.GetString(1));
-            if (item is WorkRecord record)
-            {
-                var preview = record with { Request = record.Request with { Text = record.Request.Text[..Math.Min(140, record.Request.Text.Length)] },
-                    Result = record.Result is null ? null : record.Result with { Output = record.Result.Output[..Math.Min(1000, record.Result.Output.Length)], ErrorOutput = "", Details = new Dictionary<string, string> { ["previewOnly"] = "true" } },
-                    Error = record.Error?[..Math.Min(300, record.Error.Length)] };
-                item = (T)(object)preview;
-            }
-            var size = System.Text.Encoding.UTF8.GetByteCount(RelayJson.Serialize(item));
-            if (items.Count > 0 && payloadBytes + size > 400 * 1024) { more = true; break; }
-            if (size > 400 * 1024) throw new RelayException("result_too_large", "A retained record exceeds the bounded page budget; use its exact operation/artifact reference.");
-            payloadBytes += size; items.Add(item); last = reader.GetInt64(0);
+            command.CommandText += " LIMIT $limit";
+            command.Parameters.AddWithValue("$limit", query.Limit + 1);
         }
-        return new(items, incremental ? last ?? query.Cursor : more ? last : null, more);
+        return command;
     }
 }
