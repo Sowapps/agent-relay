@@ -1,8 +1,8 @@
-# Agent Relay v1.2.19
+# Agent Relay v1.2.20
 
-Registered non-root Codex and Claude WSL profiles can allocate private project workspaces directly through MCP. Existing workspaces and custom roots keep their current paths.
+Project agents can resume a retained environment request through managed WSL access using its original request ID. They can select a registered Codex or Claude profile, allocate a private project workspace and open a session entirely through MCP. The managed route needs no reviewer. The first-use guide served by MCP lists the steps in order.
 
-Project managers can request and follow WSL environment approval through MCP and allocate a workspace once the profile is approved. A host-authorized reviewer can decide requests from MCP without gaining unrelated project capabilities.
+Coherent result pagination in `list_results` revision 3 preserves the original rows while reporting subsequent changes. Existing revisions remain available.
 
 Project managers can configure, replace and revoke protected GitHub credentials through MCP, submit the repository approval request and verify its decision. Legacy bindings retain their previous host credential until explicitly changed. New bindings use a project credential.
 
