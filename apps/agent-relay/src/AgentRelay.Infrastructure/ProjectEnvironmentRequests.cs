@@ -97,6 +97,25 @@ internal sealed class ProjectEnvironmentRequests(string data, SettingsStore tech
         return View(updated);
     }
 
+    internal async Task<ProjectEnvironmentRequestView> ResumeManagedAsync(Guid project, Guid id, Guid actor,
+        string revision, CancellationToken token)
+    {
+        var key = Key(project, id);
+        var request = await requests.FindAsync(key, token) ??
+            throw new RelayException("not_found", "No such environment request for this project.", false);
+        if (request.State == "available") return View(request);
+        if (request.State != "pending" || View(request).Revision != revision)
+            throw new RelayException("state_conflict", "Read the current project environment request.", false);
+        var profile = FindProfile(request.Profile);
+        if (Identity(profile) != request.ProfileRevision || !ProjectResources.SupportsManagedRoot(profile))
+            throw new RelayException("project_environment_unavailable",
+                "The retained profile is no longer eligible for managed WSL access. Select an available project environment.", false);
+
+        var updated = request with { State = "available", Decider = actor, DecidedAt = Now };
+        await requests.SaveAsync(key, updated, token);
+        return View(updated);
+    }
+
     private static Guid Key(Guid project, Guid id) => ProjectOnboarding.Identity("environment-request", project, id);
 
     private WslProfile FindProfile(string id) => technical.Load().Profiles.SingleOrDefault(profile =>
@@ -109,20 +128,24 @@ internal sealed class ProjectEnvironmentRequests(string data, SettingsStore tech
     private string State(ProjectEnvironmentRequest request)
     {
         if (request.State == "pending" && Now >= request.RequestedAt.AddHours(24)) return "expired";
-        if (request.State is "pending" or "approved" && !technical.Load().Profiles.Any(profile =>
-            profile.Id == request.Profile && Identity(profile) == request.ProfileRevision)) return "profile_changed";
+        if (request.State is "pending" or "approved" or "available" && !technical.Load().Profiles.Any(profile =>
+            profile.Id == request.Profile && Identity(profile) == request.ProfileRevision &&
+            (request.State != "available" || ProjectResources.SupportsManagedRoot(profile)))) return "profile_changed";
         return request.State;
     }
 
     private ProjectEnvironmentRequestView View(ProjectEnvironmentRequest request)
     {
         var state = State(request);
+        var canResume = request.State == "pending" && (state is "pending" or "expired") && technical.Load().Profiles.Any(profile =>
+            profile.Id == request.Profile && Identity(profile) == request.ProfileRevision && ProjectResources.SupportsManagedRoot(profile));
         return new(request.Id, request.Profile, request.Client, state, ProjectResources.Revision(request),
-            request.RequestedAt, request.RequestedAt.AddHours(24), request.DecidedAt, request.Reason, "host_administrator",
-            state switch
+            request.RequestedAt, request.RequestedAt.AddHours(24), request.DecidedAt, request.Reason,
+            canResume || state == "available" ? "project_manager" : "host_administrator",
+            canResume ? "resume_project_environment_request" : state switch
             {
                 "pending" => "wait_for_environment_decision",
-                "approved" => "get_project_environments",
+                "approved" or "available" => "get_project_environments",
                 _ => "request_project_environment"
             }, request.ProjectId);
     }

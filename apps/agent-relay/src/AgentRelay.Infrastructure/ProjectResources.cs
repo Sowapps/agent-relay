@@ -71,7 +71,7 @@ internal sealed class ProjectResources(string data, SettingsStore technical, Pro
         return workspace;
     }
 
-    private static bool SupportsManagedRoot(WslProfile profile) =>
+    internal static bool SupportsManagedRoot(WslProfile profile) =>
         profile.User != "root" && profile.Client is "codex" or "claude";
 
     private static async Task<string> PrepareManagedRootAsync(WslProfile profile, Guid project, CancellationToken token)

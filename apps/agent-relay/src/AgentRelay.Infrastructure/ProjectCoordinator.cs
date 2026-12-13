@@ -285,12 +285,14 @@ public sealed class ProjectCoordinator : IAsyncDisposable
             throw new RelayException("invalid_request", "Select an environment request ID.", false);
         using var admission = Application.Admission.EnterWork(project);
         var actor = connection.ConnectionId == Guid.Empty ? caller.EndpointId : connection.ConnectionId;
-        return new(EnvironmentRequest: await environmentRequests.MutateAsync(project, async () =>
-            action.Name == "request_project_environment"
-                ? await environmentRequests.SubmitAsync(project, id, actor, action.DisplayName ?? "", token)
-                : await environmentRequests.DecideAsync(project, id, actor,
-                    action.Name == "cancel_project_environment_request" ? "cancelled" : action.State ?? "",
-                    action.ExpectedState ?? "", action.Text, action.EnvironmentParent, token), token));
+        return new(EnvironmentRequest: await environmentRequests.MutateAsync(project, () => action.Name switch
+        {
+            "request_project_environment" => environmentRequests.SubmitAsync(project, id, actor, action.DisplayName ?? "", token),
+            "resume_project_environment_request" => environmentRequests.ResumeManagedAsync(project, id, actor, action.ExpectedState ?? "", token),
+            _ => environmentRequests.DecideAsync(project, id, actor,
+                action.Name == "cancel_project_environment_request" ? "cancelled" : action.State ?? "",
+                action.ExpectedState ?? "", action.Text, action.EnvironmentParent, token)
+        }, token));
     }
 
     private bool HasEnvironmentAuthority(AuthenticatedConnection connection) => connection.Administrator ||
@@ -319,7 +321,7 @@ public sealed class ProjectCoordinator : IAsyncDisposable
             return new(EnvironmentRequests: await environmentRequests.PendingForHostAsync(token));
         }
         if (action.Name is "list_project_environment_requests" or "request_project_environment" or
-            "cancel_project_environment_request" or "decide_project_environment_request")
+            "cancel_project_environment_request" or "decide_project_environment_request" or "resume_project_environment_request")
             return await DispatchEnvironmentRequestAsync(connection, Required(action.ProjectId, "projectId"), action, token);
         if (action.Name is "begin_project_github_credential" or "set_project_github_credential" or "revoke_project_github_credential")
         {

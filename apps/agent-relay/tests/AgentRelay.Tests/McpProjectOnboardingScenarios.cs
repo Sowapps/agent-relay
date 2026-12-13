@@ -51,6 +51,7 @@ internal static class McpProjectOnboardingScenarios
         var ownerConnection = Guid.NewGuid();
         var peerConnection = Guid.NewGuid();
         var newProjectRequest = Guid.NewGuid();
+        var retainedEnvironmentRequest = Guid.NewGuid();
         var token = CancellationToken.None;
         var oldWorkspace = new RelayWorkspace(Guid.NewGuid(), peer, "Existing workspace", Path.Combine(data, "existing-scope"));
         var original = new ProjectConfiguration(1, [new(old, "Existing project")],
@@ -68,6 +69,11 @@ internal static class McpProjectOnboardingScenarios
                 new("fixture-claude", "Isolated WSL Claude", native.Distribution, native.User,
                     RuntimePaths.NativeSession(Guid.NewGuid()), "claude", [])],
                 ProjectEnvironmentAuthorities: [new(peerConnection)]));
+        }
+        else
+        {
+            new SettingsStore(data).Save(new(1, [new("fixture", "Synthetic WSL Codex", "Synthetic", "fixture",
+                RuntimePaths.NativeSession(Guid.NewGuid()), "codex", [])]));
         }
         var bindings = new ConnectionStore(data);
         await bindings.CreateAsync(ownerConnection, owner, [old], false, token);
@@ -109,6 +115,8 @@ internal static class McpProjectOnboardingScenarios
             Check(Error(created) is null, created.GetRawText());
             project = created.GetProperty("project").GetProperty("id").GetGuid();
             Check(project == anticipated, "an interrupted creation resumes its retained intent");
+            var pending = await Manage("request_project_environment", new { project_id = project, request_id = retainedEnvironmentRequest, profile = "fixture" });
+            Check(pending.GetProperty("environmentRequest").GetProperty("state").GetString() == "pending", pending.GetRawText());
             Check((await Manage("create_project", create)).GetProperty("project").GetProperty("id").GetGuid() == project, "request replay");
             Check(Error(await Manage("create_project", new { request_id = newProjectRequest, name = "Replaced" })) == "project_creation_conflict", "creation conflict");
             var discovery = await Call(ownerConnection, "discover_operations", new { limit = 100 });
@@ -128,6 +136,21 @@ internal static class McpProjectOnboardingScenarios
         await using (var host = RelayRuntime.Start(data, errors.Enqueue, Client(), ProjectClient))
         {
             Check((await Manage("create_project", create)).GetProperty("project").GetProperty("id").GetGuid() == project, "project retained after restart");
+            var history = await Manage("list_project_environment_requests", new { project_id = project });
+            var retained = history.GetProperty("environmentRequests").EnumerateArray().Single(item => item.GetProperty("id").GetGuid() == retainedEnvironmentRequest);
+            Check(retained.GetProperty("nextAction").GetString() == "resume_project_environment_request", "legacy request shows direct recovery");
+            var resume = new { project_id = project, request_id = retainedEnvironmentRequest,
+                expected_revision = retained.GetProperty("revision").GetString() };
+            const string resumeOperation = "resume_project_environment_request";
+            Check(Error(await Invoke(peerConnection, resumeOperation, resume)) == "capability_denied", "unrelated project agent cannot resume");
+            Check(Error(await Manage(resumeOperation, resume with { expected_revision = "stale" })) == "state_conflict", "resume validates the retained revision");
+            var resumed = await Manage(resumeOperation, resume);
+            var retainedResult = resumed.GetProperty("environmentRequest");
+            Check(retainedResult.GetProperty("id").GetGuid() == retainedEnvironmentRequest &&
+                retainedResult.GetProperty("state").GetString() == "available", resumed.GetRawText());
+            Check(Revision(resumed, "environmentRequest") == Revision(await Manage(resumeOperation, resume), "environmentRequest"),
+                "repeating the resume preserves the same request and revision");
+            Console.WriteLine("MCP_PROJECT_WSL_RETAINED_REQUEST=PASS");
             var endpoint = Guid.NewGuid();
             var workspace = Guid.NewGuid();
             object Participant(string name, string revision) => new { project_id = project, endpoint_id = endpoint, name, role = "secondary",

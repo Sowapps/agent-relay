@@ -40,6 +40,10 @@ Local file allocation is available by default. Windows command profiles appear w
 
 ### Request a WSL environment through MCP
 
+For ordinary managed WSL access, the project agent selects a profile from `get_project_environments`, creates a participant and workspace, then opens the session. This uses the private project workspace and needs no reviewer. The legacy request and decision operations below apply to an explicitly selected alternate host resource.
+
+To recover an existing WSL request for a profile now available through managed access, find the original ID and revision with `list_project_environment_requests`. If its `nextAction` is `resume_project_environment_request`, call that operation with `project_id`, `request_id` and `expected_revision`. It records the original request as `available` and can be repeated safely. The state confirms eligibility for the managed route. Creating the participant, workspace and session remains explicit.
+
 1. For the existing project, call `get_project_environments` and use a registered Codex or Claude profile from `projectEnvironments` directly. If no custom root is configured for a registered non-root account, Agent Relay creates the project workspace in its private managed directory inside that account's WSL home. Existing folders and sessions retain their paths. Use `requestableEnvironments` when you need an explicitly approved alternate root or when no eligible profile is available.
 2. Call `request_project_environment` with `project_id`, a durable `request_id`, and the selected `profile`. Keep the returned ID. Equivalent pending requests reuse the existing request. Use `list_project_environment_requests` to see the revision, decision, reason and next action. Use `cancel_project_environment_request` to withdraw a pending request, with its current revision and a reason. Requests expire after 24 hours; request again with a fresh ID after a refusal, expiry or change of profile.
 3. The host-authorized connection for that project reads the same queue and calls `decide_project_environment_request` with its revision and an approval or refusal. Approval selects an existing canonical parent writable by the profile's WSL account; Agent Relay creates a private directory specific to the project and profile. Refusals include a reason. Host authority is assigned separately from project permissions; see [administrator setup](bootstrap.md#authorize-a-wsl-environment-reviewer).
@@ -61,6 +65,7 @@ Local file allocation is available by default. Windows command profiles appear w
 | list_host_environment_requests | none | Pending WSL requests for a registered host reviewer |
 | list_project_environment_requests | project_id | Retained requests for the selected project |
 | request_project_environment | project_id, request_id, profile | Request a Codex or Claude WSL environment |
+| resume_project_environment_request | project_id, request_id, expected_revision | Recover an existing request through managed WSL access, retaining its ID |
 | cancel_project_environment_request | project_id, request_id, expected_revision, reason | Withdraw a pending WSL request |
 | decide_project_environment_request | project_id, request_id, expected_revision, decision | Host reviewer only. Approval needs workspace_parent, refusal needs reason |
 | begin_project_github_credential | project_id, request_id, expected_revision | Open sealed credential entry for a connector |
